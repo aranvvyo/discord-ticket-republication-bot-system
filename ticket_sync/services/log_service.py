@@ -1,0 +1,67 @@
+"""Persistent synchronization and error logging.
+
+Every entry goes to SQLite (so logs survive restarts), to the rotating log file, and to the
+dashboard event bus. Configured secrets and Discord-token-shaped strings are redacted.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any, Iterable, Optional
+
+from ticket_sync.database.db import TicketDatabase
+from ticket_sync.services.event_bus import EventBus
+
+REDACTED = "[REDACTED]"
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}")
+
+log = logging.getLogger("ticket_sync.events")
+
+
+class LogService:
+    def __init__(self, db: TicketDatabase, bus: Optional[EventBus] = None,
+                 secrets: Iterable[str] = ()):
+        self.db = db
+        self.bus = bus
+        self._secrets = [secret for secret in secrets if secret and len(secret) >= 8]
+
+    def redact(self, text: Any) -> str:
+        out = "" if text is None else str(text)
+        for secret in self._secrets:
+            out = out.replace(secret, REDACTED)
+        return _TOKEN_RE.sub(REDACTED, out)
+
+    @staticmethod
+    def preview(text: Optional[str], limit: int = 160) -> str:
+        value = " ".join((text or "").split())
+        return value if len(value) <= limit else value[: limit - 1] + "…"
+
+    def sync(self, event_type: str, message: str, *, channel_mapping_id: Optional[int] = None,
+             source_channel_id: Optional[int] = None, dest_channel_id: Optional[int] = None,
+             message_mapping_id: Optional[int] = None, detail: Any = None) -> int:
+        safe_message = self.redact(message)
+        safe_detail = self.redact(detail) if detail is not None else None
+        log_id = self.db.log_sync(
+            event_type, safe_message, channel_mapping_id=channel_mapping_id,
+            source_channel_id=source_channel_id, dest_channel_id=dest_channel_id,
+            message_mapping_id=message_mapping_id, detail=safe_detail,
+        )
+        log.info("[%s] %s", event_type, safe_message)
+        if self.bus is not None:
+            self.bus.publish({
+                "type": "log", "id": log_id, "event_type": event_type, "message": safe_message,
+                "channel_mapping_id": channel_mapping_id,
+            })
+        return log_id
+
+    def error(self, category: str, message: str, detail: Optional[str] = None,
+              channel_mapping_id: Optional[int] = None) -> int:
+        safe_message = self.redact(message)
+        safe_detail = self.redact(detail) if detail else None
+        error_id = self.db.log_error(category, safe_message, safe_detail, channel_mapping_id)
+        log.error("[%s] %s", category, safe_message)
+        if self.bus is not None:
+            self.bus.publish({
+                "type": "error", "id": error_id, "category": category, "message": safe_message,
+            })
+        return error_id

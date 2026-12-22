@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <div class="card-head"><h2>Add initial message</h2><span class="hint">Sent by the bot when a ticket is created</span></div>
+  <form id="templateForm" class="stack" autocomplete="off">
+    <div class="field">
+      <label for="templateContent">Message text</label>
+      <textarea id="templateContent" maxlength="2000" placeholder="Hii" required></textarea>
+    </div>
+    <div class="row">
+      <div class="field" style="width: 200px;">
+        <label for="templateDelay">Delay after this message (s)</label>
+        <input id="templateDelay" type="number" min="0" max="60" step="0.1" value="0">
+      </div>
+      <div class="spacer"></div>
+      <button class="btn btn-primary" type="submit" style="align-self: flex-end;">Add message</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2>Initial sequence</h2>
+    <span class="hint" id="templateModeHint"></span>
+  </div>
+  <div class="notice">Order is top to bottom. Disable a message to keep it without sending it. The initial sequence is also mirrored into the destination ticket.</div>
+  <div id="templateList" class="stack" style="margin-top: 14px;"><p class="typing">Loading templates…</p></div>
+</section>
+{% endblock %}

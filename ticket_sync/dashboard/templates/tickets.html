@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h2>Mapped tickets</h2>
+    <div class="row">
+      <input type="search" id="ticketSearch" placeholder="Search by ticket name or channel ID" style="width: 260px;">
+      <select id="ticketStatus" style="width: 160px;">
+        <option value="">All statuses</option>
+        <option value="active">Active</option>
+        <option value="paused">Paused</option>
+        <option value="deleted_source">Deleted (source)</option>
+        <option value="deleted_dest">Deleted (destination)</option>
+        <option value="removed">Removed</option>
+      </select>
+      <button class="btn btn-ghost btn-sm" id="ticketRefresh" type="button">Refresh</button>
+    </div>
+  </div>
+  <div class="table-wrap responsive">
+    <table>
+      <thead>
+        <tr>
+          <th>Ticket</th>
+          <th>Status</th>
+          <th>Last activity</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="ticketTable">
+        <tr><td colspan="4" class="empty">Loading tickets…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

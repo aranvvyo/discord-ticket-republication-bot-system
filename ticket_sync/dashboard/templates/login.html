@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Sign in • Ticket Sync</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+</head>
+<body data-page="login">
+<div class="login-wrap">
+  <form class="card login-card" method="post" action="{{ url_for('pages.login_post') }}" autocomplete="off">
+    <div class="login-brand">
+      <div class="brand-mark">TS</div>
+      <div class="brand-text"><strong>Ticket Sync</strong><span>Admin Panel</span></div>
+    </div>
+    <h1>Owner sign in</h1>
+    <p class="sub">Enter the dashboard password from your local <code>.env</code> file.</p>
+    {% if error %}
+    <div class="notice danger login-error" role="alert">{{ error }}</div>
+    {% endif %}
+    {% if not password_configured %}
+    <div class="notice warn login-error">Login is locked. Set <code>DASHBOARD_PASSWORD</code> in <code>.env</code> and restart the app.</div>
+    {% endif %}
+    <input type="hidden" name="next" value="{{ next }}">
+    <div class="field">
+      <label for="password">Dashboard password</label>
+      <input type="password" id="password" name="password" required autofocus
+             {% if not password_configured %}disabled{% endif %} maxlength="200">
+    </div>
+    <button class="btn btn-primary" type="submit" {% if not password_configured %}disabled{% endif %}>Sign in</button>
+    <p class="login-foot">Only the configured owner can change settings, triggers and templates.</p>
+  </form>
+</div>
+</body>
+</html>

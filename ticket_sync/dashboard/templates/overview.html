@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="stat-grid" id="statGrid">
+  <div class="stat"><div class="label">Loading</div><div class="value">…</div></div>
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <div class="card-head"><h2>Live overview graphic</h2><span class="hint">Generated with Pillow • cached</span></div>
+    <img id="statsImage" class="hero-image" alt="Dashboard statistics graphic">
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>Servers</h2><span class="hint">Source and destination</span></div>
+    <div id="serverCards" class="stack"><p class="typing">Loading…</p></div>
+  </section>
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <div class="card-head"><h2>Recent activity</h2><a class="btn btn-ghost btn-sm" href="/logs">All logs</a></div>
+    <div id="recentLogs" class="list"><p class="typing">Loading…</p></div>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>Open errors</h2><a class="btn btn-ghost btn-sm" href="/errors">Error logs</a></div>
+    <div id="recentErrors" class="list"><p class="typing">Loading…</p></div>
+  </section>
+</div>
+{% endblock %}

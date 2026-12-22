@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h2>Error log</h2>
+    <div class="row">
+      <select id="errorFilter" style="width: 190px;">
+        <option value="0">Open errors</option>
+        <option value="1">Resolved errors</option>
+        <option value="">All errors</option>
+      </select>
+      <button class="btn btn-ghost btn-sm" id="errorRefresh" type="button">Refresh</button>
+      <button class="btn btn-success btn-sm" id="resolveAllBtn" type="button">Resolve all</button>
+    </div>
+  </div>
+  <div class="notice warn">Failed operations are retried automatically with backoff. Errors that run out of attempts stay here until you resolve them. Use Ticket Management → Retry to queue failed events again.</div>
+  <div id="errorList" class="stack" style="margin-top: 14px;"><p class="typing">Loading errors…</p></div>
+</section>
+{% endblock %}

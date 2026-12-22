@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h2>Synchronization log</h2>
+    <div class="row">
+      <select id="logEventType" style="width: 220px;"><option value="">All event types</option></select>
+      <input type="search" id="logSearch" placeholder="Search text or detail" style="width: 220px;">
+      <button class="btn btn-ghost btn-sm" id="logRefresh" type="button">Refresh</button>
+    </div>
+  </div>
+  <div class="table-wrap responsive">
+    <table>
+      <thead><tr><th>Time</th><th>Event</th><th>Message</th><th>Detail</th></tr></thead>
+      <tbody id="logTable"><tr><td colspan="4" class="empty">Loading logs…</td></tr></tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

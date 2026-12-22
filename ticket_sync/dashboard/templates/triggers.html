@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h2>Keyword triggers</h2>
+    <button class="btn btn-primary btn-sm" id="newTriggerBtn" type="button">New trigger</button>
+  </div>
+  <div class="notice">Triggers run once when a ticket is created and the channel name matches the keyword. They never run on every message unless you raise the execution limit.</div>
+  <div id="triggerList" class="stack" style="margin-top: 14px;"><p class="typing">Loading triggers…</p></div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>Recent trigger executions</h2><span class="hint">Executed, skipped and failed runs</span></div>
+  <div class="table-wrap responsive">
+    <table>
+      <thead><tr><th>Time</th><th>Trigger</th><th>Ticket</th><th>Status</th><th>Detail</th></tr></thead>
+      <tbody id="executionList"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

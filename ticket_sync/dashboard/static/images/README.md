@@ -1,0 +1,1 @@
+Generated ticket-sync graphics are written to `ticket_sync/storage/generated_images/` (configurable with `TICKET_IMAGES_DIR`) and served by the dashboard at `/api/images/<file>` behind the owner login. They are cached by content, so the same graphic is never rendered twice.

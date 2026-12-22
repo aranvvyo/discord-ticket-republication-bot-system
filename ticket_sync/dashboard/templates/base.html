@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{{ page_title }} • Ticket Sync</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+</head>
+<body data-page="{{ active }}">
+<div class="app">
+  <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+    <div class="brand">
+      <div class="brand-mark">TS</div>
+      <div class="brand-text"><strong>Ticket Sync</strong><span>Live replication</span></div>
+    </div>
+    <nav class="nav">
+      <div class="nav-label">Management</div>
+      {% for key, label, href, _ in nav[:7] %}
+      <a href="{{ href }}" class="{{ 'active' if active == key else '' }}"><span class="nav-dot"></span>{{ label }}</a>
+      {% endfor %}
+      <div class="nav-label">Monitoring</div>
+      {% for key, label, href, _ in nav[7:] %}
+      <a href="{{ href }}" class="{{ 'active' if active == key else '' }}"><span class="nav-dot"></span>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <div class="sidebar-foot">
+      <strong>Secure Admin Panel</strong><br>
+      Session protected. Secrets stay in <code>.env</code> and are never sent to this page.
+    </div>
+  </aside>
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="hamburger" id="menuBtn" type="button" aria-label="Open menu"><span></span><span></span><span></span></button>
+      <div class="topbar-title">
+        <h1>{{ page_title }}</h1>
+        <p>{{ page_subtitle }}</p>
+      </div>
+      <div class="topbar-actions">
+        <span class="chip" id="botChip"><span class="dot"></span><span id="botChipText">Checking…</span></span>
+        <span class="owner-chip">{{ owner_name }}</span>
+        <a class="btn btn-ghost btn-sm" href="/logout">Sign out</a>
+      </div>
+    </header>
+    <main class="content">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+<div class="modal-backdrop" id="modalBackdrop" hidden></div>
+<div class="toast-stack" id="toastStack" aria-live="polite"></div>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}" defer></script>
+</body>
+</html>

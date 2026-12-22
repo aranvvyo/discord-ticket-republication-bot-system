@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h2>Real-time messages</h2>
+    <div class="row">
+      <span class="chip" id="liveStatus"><span class="dot"></span><span id="liveStatusText">Connecting…</span></span>
+      <button class="btn btn-ghost btn-sm" id="liveRefresh" type="button">Reload</button>
+    </div>
+  </div>
+  <div class="table-wrap responsive">
+    <table>
+      <thead>
+        <tr>
+          <th>Ticket</th>
+          <th>Sender</th>
+          <th>Message</th>
+          <th>Side</th>
+          <th>Timestamp</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="liveTable">
+        <tr><td colspan="6" class="empty">Loading messages…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

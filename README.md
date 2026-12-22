@@ -1,5 +1,9 @@
 # Discord Announcement Bot
 
+> **New in this repository:** a complete Discord Ticket Replication & Live Sync system
+> (`ticket_sync/`, started with `python run.py`) is documented at the end of this README:
+> **Discord Ticket Replication & Live Sync**. The announcement bot below is unchanged.
+
 An admin-only Discord announcement system. Admins build an announcement in a panel, review a
 rendered preview and the exact recipient count, confirm, and the bot delivers it as a DM with
 Pillow-generated artwork. Campaigns can be paused, resumed, cancelled and re-paced while they run.
@@ -281,3 +285,257 @@ See `TEST_REPORT.md` for the most recent results.
 - The Discord layer (`ui.py`, `bot.py`) follows the discord.py 2.x API but was not exercised against a live
   Discord connection. Run it in a test server before production use.
 - Only one bot process should use a database.
+---
+
+# Discord Ticket Replication & Live Sync (`ticket_sync`)
+
+This repository now also contains a complete ticket replication system, added **on top of** the
+existing announcement bot. The announcement bot files are unchanged (except `requirements.txt`,
+`.env.example` and this README), and all 265 of its tests still pass.
+
+Run it with `python run.py`. The announcement bot still runs with `python bot.py`.
+
+## What it does
+
+- Watches the **source category** for new text channels (tickets). When one appears, it creates a
+  channel with the **exact same name** in the **destination category** and stores a permanent mapping.
+- Copies permission overwrites by matching `@everyone`, members and roles that exist in the
+  destination server. Unknown roles are skipped, never guessed.
+- Syncs messages in real time both ways using Discord webhooks, so the **author display name and
+  avatar** are shown. The owner is always shown transparently as `Owner (Arnav)` — the bot never
+  uses the owner's account and never acts as a self-bot.
+- Preserves content, embeds, attachments (within a size limit; larger files become links), message
+  timestamps in the dashboard, and reply references as a quote line (`Replying to Author: …`).
+- Syncs edits and deletions, handles renames, permission changes, threads and channel deletion
+  (closing a ticket on either side closes the other side).
+- Sends a **configurable initial message sequence** (`Hii`, `Hi` by default) when a ticket is created.
+- Keyword **trigger automation** on ticket creation (name matching, once per ticket by default).
+- Owner replies through the destination ticket **or** the Admin Panel.
+- Persistent duplicate prevention with SQLite unique constraints plus event guards.
+- Persistent retry queue with exponential backoff; failed events are never silently dropped.
+- A dark navy / red responsive **Admin Panel** with ten sections and a live message stream (SSE).
+- **Pillow** graphics for bot status, ticket creation, sync status, errors and dashboard statistics,
+  cached by content hash so a graphic is never rendered twice.
+
+## Default configuration (from the brief)
+
+| Setting | Default |
+|---|---|
+| Source guild / category | `1570423192294522930` / `1570424592655188079` |
+| Destination guild / category | `1576631655337037886` / `1576631656171835475` |
+| Owner Discord user ID | `1366824047534542910` |
+| Owner display name | `Owner (Arnav)` |
+| Default ticket name (empty source name only) | `w` |
+| Initial messages | `Hii` (delay 0.5s), `Hi` |
+| Seeded trigger | `rgb` → `Hii`, `Hi` (seeded **disabled**, enable it in Trigger Management) |
+
+All values can be changed in `.env` or from the Admin Panel. The panel stores overrides in the
+database, so the owner ID stays configurable.
+
+## Discord setup
+
+1. Create a bot at https://discord.com/developers/applications and invite it to **both** servers.
+2. Enable both privileged intents in the Developer Portal: **Server Members Intent** and
+   **Message Content Intent**.
+3. Required permissions in both servers (checked on the configured category):
+   View Channels, Send Messages, Manage Channels, Manage Messages, Read Message History,
+   Manage Webhooks, Manage Threads, Embed Links, Attach Files.
+4. Put the bot role above the roles it should manage in both servers.
+
+The **Bot Authentication** page checks the connection and lists every permission with a green or
+red indicator for each server.
+
+## Installation and run
+
+```bash
+python -m venv .venv
+source .venv/bin/activate            # Windows: .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+cp .env.example .env                 # set TICKET_SYNC_BOT_TOKEN (or BOT_TOKEN) and DASHBOARD_PASSWORD
+python run.py                        # bot + Admin Panel on http://localhost:3000
+```
+
+Other start modes:
+
+```bash
+python run.py --dashboard-only        # panel only, no Discord connection
+python run.py --host 127.0.0.1 --port 3000
+```
+
+Environment variables for this system (full list in `.env.example`):
+
+- `TICKET_SYNC_BOT_TOKEN` (falls back to `BOT_TOKEN`), `SOURCE_GUILD_ID`, `SOURCE_CATEGORY_ID`,
+  `DESTINATION_GUILD_ID`, `DESTINATION_CATEGORY_ID`, `OWNER_USER_ID`, `OWNER_DISPLAY_NAME`,
+  `DEFAULT_TICKET_NAME`.
+- `DASHBOARD_PASSWORD` (required for panel login; the panel stays locked while empty),
+  `DASHBOARD_SECRET_KEY`, `DASHBOARD_HOST`, `DASHBOARD_PORT`, `DASHBOARD_SESSION_HOURS`.
+- `TICKET_DATABASE_PATH` (default `data/ticket_sync.sqlite3`), `TICKET_LOG_FILE` (default
+  `ticket_sync.log`), `TICKET_IMAGES_DIR`, `MAX_ATTACHMENT_MB`, `RETRY_MAX_ATTEMPTS`,
+  `RETRY_BASE_DELAY`, `RETRY_MAX_DELAY`.
+
+Secrets live only in `.env`. They are never returned by any API route, never rendered in the
+panel, never written to logs (a redacting log filter masks tokens), and never sent to the browser.
+The token field in the settings object is excluded from `repr`.
+
+If you run `bot.py` (announcement bot) and `run.py` (ticket sync) **at the same time**, use two
+separate bot applications (`BOT_TOKEN` and `TICKET_SYNC_BOT_TOKEN`). One bot token should have one
+gateway session.
+
+## Admin Panel
+
+Ten sections, responsive from desktop down to phone width:
+
+1. **Overview** — bot status, source and destination servers, active tickets, replicated channels,
+   synchronized messages, active triggers, failed synchronizations, duplicates prevented, last
+   activity, generated statistics graphic, recent activity and open errors.
+2. **Bot Authentication** — connected/disconnected, bot username and ID, session, per-server
+   connection, all nine required permissions per server, last successful sync, status graphic.
+3. **Server Configuration** — edit guild IDs, category IDs, owner ID, owner display name and the
+   default ticket name; shows verified server and category names.
+4. **Ticket Management** — search, filter, view source/destination IDs, pause, resume, retry failed
+   events, remove a mapping, view activity, send an owner reply.
+5. **Live Messages** — real-time table (ticket, sender, message, side, timestamp, status) fed by a
+   Server-Sent Events stream, with automatic reconnection.
+6. **Trigger Management** — full visual editor: name, keyword, match mode (partial, exact,
+   starts_with, regex), case sensitivity, target, responses (one per line), delay, priority,
+   execution limit, enable/disable; plus recent executions.
+7. **Message Templates** — add, edit, delete, reorder, enable/disable the initial ticket messages.
+8. **Synchronization Logs** — filter by event type, search, auto-refresh.
+9. **Error Logs** — open/resolved filters, technical details, resolve one or all.
+10. **Advanced Settings** — sync master switch, mirror deletions, sync edits, sync deletes, initial
+    messages, webhook mode, retry limits, attachment size limit; environment status without secrets.
+
+Security: single owner login with `DASHBOARD_PASSWORD` (hashed constant-time compare, rate limited
+after 5 failures), signed HttpOnly SameSite=Lax session cookie, CSRF token header on every write,
+strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, no-referrer. All `/api/*`
+routes require login; every page requires login.
+
+## Architecture
+
+```
+run.py                          starts the bot and the Admin Panel (or the panel alone)
+ticket_sync/
+  bot/
+    main.py                     Discord client (commands.Bot), event wiring
+    events.py                   discord.py events -> SyncService calls (filters bots/webhooks)
+    discord_gateway.py          the only file that calls discord.py; implements Gateway
+    gateway.py                  Gateway interface + data classes (used by tests with a fake)
+    channel_manager.py          replication, renames, permissions, threads, deletion, catch-up
+    message_sync.py             messages, edits, deletes, attachments, quotes, loop guards
+    trigger_engine.py           keyword triggers + initial message sequence
+    owner_reply.py              owner identity, panel replies, transparent naming
+    embeds.py                   Discord embed builders (shared red / navy identity)
+  dashboard/
+    app.py, auth.py, routes/    Flask app, login/CSRF, pages + JSON API + SSE
+    templates/                  10 section pages, base layout, login
+    static/css/dashboard.css    navy/red responsive theme (no external assets)
+    static/js/dashboard.js      vanilla JS for every section, EventSource live stream
+  database/
+    db.py, models.py            SQLite access, unique constraints, retry queue, stats
+    migrations/001_initial.sql  versioned schema (PRAGMA user_version)
+  services/
+    sync_service.py             orchestrator; the panel and events call only this
+    retry_service.py            persistent retry queue with exponential backoff
+    settings_service.py         runtime settings stored in SQLite and validated
+    log_service.py              persistent logs + redaction + dashboard events
+    image_service.py            Pillow graphics with on-disk cache
+    event_bus.py                in-process pub/sub for the live dashboard
+  config/settings.py            env /.env configuration (no side effects on import)
+  storage/                      logs and generated images (gitignored)
+  tests/                        fake gateway + 75 tests
+docs/TICKET_SYNC_TEST_REPORT.md test report
+```
+
+### Data flow
+
+- `events.py` receives Discord events, filters bot/webhook messages and unmapped channels, and hands
+  work to `SyncService` background tasks so the gateway is not blocked.
+- `ChannelManager` checks `channel_mappings.source_channel_id` (unique) before creating anything.
+  New channels get a topic marker `[tsync:<source channel id>]`; if the bot stopped after creating
+  the destination channel but before saving the mapping, the existing channel is reused, never
+  duplicated. On every reconnect, `catch_up()` replicates any unmapped channel in the source category.
+- `MessageSync` stores every mirrored message in `message_mappings` with unique `source_message_id`
+  and `dest_message_id`. A message ID that already exists is never sent back or sent twice. Bot and
+  webhook messages are ignored by the event layer, and mapped IDs are ignored in the sync layer, so
+  a mirrored message can never loop.
+- Owner replies from the destination channel are ordinary owner messages (`DEST → SOURCE`) sent to
+  the source ticket through the bot's webhook with username `Owner (Arnav)`. Panel replies do the
+  same without posting anything in the destination. The owner's account is never automated.
+- Reply references: Discord webhooks cannot set a native reply pointer, so the mirrored message
+  starts with a quote line `> **Replying to Author:** snippet` taken from the message mapping or
+  fetched from Discord. Reply text itself is unchanged.
+- Timestamps: Discord does not allow setting a message timestamp for webhooks, so mirrored messages
+  carry Discord's send time; the original timestamp is stored in the database and shown in the
+  dashboard and live view.
+
+### Database tables
+
+`settings`, `guild_config`, `channel_mappings`, `message_mappings`, `trigger_rules`,
+`trigger_executions`, `synchronization_logs`, `error_logs`, `message_templates`, `bot_sessions`,
+plus `pending_events` for the retry queue. WAL mode, foreign keys on, every write in
+`BEGIN IMMEDIATE`, schema created automatically on first start.
+
+### Logged events
+
+`ticket_detected`, `channel_replicated`, `channel_updated`, `channel_deleted`,
+`message_synchronized`, `message_edited`, `message_deleted`, `trigger_executed`,
+`trigger_skipped`, `duplicate_prevented`, `synchronization_failed`, `bot_disconnected`,
+`bot_reconnected`, `owner_reply`, `retry_executed`. Logs are stored in SQLite, so they survive
+restarts, and are also written to the rotating log file.
+
+### Reliability
+
+- discord.py reconnects automatically; disconnect and resume are logged.
+- Graceful shutdown (SIGINT/SIGTERM) stops the retry loop, closes the bot session row and the database.
+- On start, sessions left `running` by a crash are marked `crashed`; mappings and pending events are
+  restored from SQLite.
+- Missing channel, missing permission and API errors become error logs, plus a queue entry where a
+  retry makes sense (message, edit, delete, channel replication, rename). Backoff: base delay × 2ⁿ,
+  capped at the maximum, then the event becomes `dead` and is shown under Error Logs and Ticket
+  Management → Retry.
+- Webhook permission problems fall back to a bot message with an embed that shows the author name.
+  If webhooks are turned off in Advanced Settings, the same fallback is always used.
+
+## Ticket Sync — first run checklist
+
+1. `pip install -r requirements.txt`
+2. Fill `.env`: `TICKET_SYNC_BOT_TOKEN`, `DASHBOARD_PASSWORD` (long random string), check the guild
+   and category IDs.
+3. `python run.py`, open the panel, sign in, open **Bot Authentication** and confirm all permissions
+   are green in both servers.
+4. Create a test channel named `w` in the source category. The destination category should get `w`
+   with the ticket embed, and the source ticket should receive `Hii` then `Hi`.
+5. Write a message in the source ticket: it must appear in the destination ticket with the author's
+   display name. Reply from the destination as the owner: it must appear in the source ticket as
+   `Owner (Arnav)`.
+6. Edit and delete a message and watch the **Live Messages** and **Synchronization Logs** pages.
+7. Restart `run.py` and confirm no duplicate channel or message is created.
+8. Create a ticket named `rgb-12345`; enable the seeded `rgb` trigger in Trigger Management first if
+   you want the keyword-triggered greeting.
+
+## Testing
+
+```bash
+python -m pytest -q              # all tests: announcement bot + ticket sync (340)
+python -m pytest ticket_sync/tests -q   # ticket sync only (75)
+```
+
+See `docs/TICKET_SYNC_TEST_REPORT.md` for details and the list of items that need a live Discord
+connection to verify.
+
+## Known limitations of the ticket sync system
+
+- Live Discord behaviour (gateway events, webhooks, channel/permission/thread operations) was not
+  tested because no bot token was available. All of it goes through the `Gateway` interface and is
+  covered by an in-memory fake; run the first-run checklist in a private test server.
+- Reply references are shown as a quote line, not a native Discord reply pointer, because webhooks
+  cannot set one.
+- Permission overwrites for roles or members that do not exist in the destination server are
+  skipped (logged at INFO). They are never mapped by name.
+- Messages larger than `MAX_ATTACHMENT_MB` total attachments are synced as links instead of files.
+- Forum channels are not replicated as tickets (text channels and threads are). Thread channels in
+  mapped tickets are replicated where Discord allows thread creation.
+- A mirrored webhook message keeps the webhook identity ("TicketSync" app tag); the display name and
+  avatar are the original author's, and the owner is always labelled `Owner (Arnav)`.
+- If the destination message is deleted outside the bot and the ticket is later edited, the edit
+  fails and lands in the retry queue/error log rather than recreating the message.
