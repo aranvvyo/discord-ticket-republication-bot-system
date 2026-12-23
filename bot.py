@@ -426,7 +426,7 @@ def build_bot(settings: Settings) -> AnnouncementBot:
         await interaction.response.send_message(embed=embed, file=file, ephemeral=True)
 
     @bot.tree.error
-    async def on_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
         log.exception("Slash command failed", exc_info=error)
         try:
             await reply(interaction, "Something went wrong while running that command. Check the bot log.")

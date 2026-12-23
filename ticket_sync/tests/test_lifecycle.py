@@ -25,8 +25,8 @@ def events_of(db, event_type):
 
 
 def test_on_ready_starts_session_catches_up_and_shutdown_ends_it(db, gateway, ticket_settings):
-    existing = gateway.add_channel(1001, "w", 1002)
-    missed = gateway.add_channel(1001, "rgb-77", 1002)
+    gateway.add_channel(1001, "w", 1002)
+    gateway.add_channel(1001, "rgb-77", 1002)
     service = SyncService(db, ticket_settings, gateway)
 
     async def scenario():

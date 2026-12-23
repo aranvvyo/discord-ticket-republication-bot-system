@@ -370,8 +370,13 @@ Environment variables for this system (full list in `.env.example`):
 - `DASHBOARD_PASSWORD` (required for panel login; the panel stays locked while empty),
   `DASHBOARD_SECRET_KEY`, `DASHBOARD_HOST`, `DASHBOARD_PORT`, `DASHBOARD_SESSION_HOURS`.
 - `TICKET_DATABASE_PATH` (default `data/ticket_sync.sqlite3`), `TICKET_LOG_FILE` (default
-  `ticket_sync.log`), `TICKET_IMAGES_DIR`, `MAX_ATTACHMENT_MB`, `RETRY_MAX_ATTEMPTS`,
-  `RETRY_BASE_DELAY`, `RETRY_MAX_DELAY`.
+  `ticket_sync.log`),   `TICKET_IMAGES_DIR`, `MAX_ATTACHMENT_MB`, `RETRY_MAX_ATTEMPTS`,
+  `RETRY_BASE_DELAY`, `RETRY_MAX_DELAY`, `LOG_RETENTION_DAYS` (default `30`).
+- `DASHBOARD_COOKIE_SECURE` (default `false`; cookies also get `Secure` automatically when the
+  request arrives over HTTPS).
+- The Admin Panel binds to `0.0.0.0` by default so it is reachable on a server. Use a long random
+  `DASHBOARD_PASSWORD` (at least 16 characters; a shorter value logs a warning at startup) or set
+  `DASHBOARD_HOST=127.0.0.1` to listen only on the local machine.
 
 Secrets live only in `.env`. They are never returned by any API route, never rendered in the
 panel, never written to logs (a redacting log filter masks tokens), and never sent to the browser.
@@ -391,7 +396,9 @@ Ten sections, responsive from desktop down to phone width:
 2. **Bot Authentication** — connected/disconnected, bot username and ID, session, per-server
    connection, all nine required permissions per server, last successful sync, status graphic.
 3. **Server Configuration** — edit guild IDs, category IDs, owner ID, owner display name and the
-   default ticket name; shows verified server and category names.
+   default ticket name; shows verified server and category names, the `.env` value under each
+   field, and a warning when a database value differs from `.env`. **Reset to .env value** works
+   for every field.
 4. **Ticket Management** — search, filter, view source/destination IDs, pause, resume, retry failed
    events, remove a mapping, view activity, send an owner reply.
 5. **Live Messages** — real-time table (ticket, sender, message, side, timestamp, status) fed by a
@@ -406,9 +413,16 @@ Ten sections, responsive from desktop down to phone width:
     messages, webhook mode, retry limits, attachment size limit; environment status without secrets.
 
 Security: single owner login with `DASHBOARD_PASSWORD` (hashed constant-time compare, rate limited
-after 5 failures), signed HttpOnly SameSite=Lax session cookie, CSRF token header on every write,
-strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, no-referrer. All `/api/*`
-routes require login; every page requires login.
+after 5 failures per client address and after 20 failures globally; `X-Forwarded-For` is not
+trusted), signed HttpOnly SameSite=Lax session cookie (`Secure` on HTTPS) tied to a server-side
+`dashboard_sessions` row so logout and expiry revoke it immediately, CSRF token header on every
+write, strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, no-referrer. All
+`/api/*` routes require login; every page requires login. Live stream connections close when the
+session expires or logs out, and image serving accepts only generator file names.
+
+Changing a guild or category ID does not close active tickets: existing mappings keep syncing
+through the stored channel IDs. New source channels are detected only in the new category (or new
+source guild), and new destination channels are created in the new destination category/guild.
 
 ## Architecture
 
@@ -432,7 +446,7 @@ ticket_sync/
     static/js/dashboard.js      vanilla JS for every section, EventSource live stream
   database/
     db.py, models.py            SQLite access, unique constraints, retry queue, stats
-    migrations/001_initial.sql  versioned schema (PRAGMA user_version)
+    migrations/001..003_*.sql  versioned schema (PRAGMA user_version)
   services/
     sync_service.py             orchestrator; the panel and events call only this
     retry_service.py            persistent retry queue with exponential backoff
@@ -442,7 +456,7 @@ ticket_sync/
     event_bus.py                in-process pub/sub for the live dashboard
   config/settings.py            env /.env configuration (no side effects on import)
   storage/                      logs and generated images (gitignored)
-  tests/                        fake gateway + 75 tests
+  tests/                        fake gateway + 110 tests
 docs/TICKET_SYNC_TEST_REPORT.md test report
 ```
 
@@ -453,7 +467,10 @@ docs/TICKET_SYNC_TEST_REPORT.md test report
 - `ChannelManager` checks `channel_mappings.source_channel_id` (unique) before creating anything.
   New channels get a topic marker `[tsync:<source channel id>]`; if the bot stopped after creating
   the destination channel but before saving the mapping, the existing channel is reused, never
-  duplicated. On every reconnect, `catch_up()` replicates any unmapped channel in the source category.
+  duplicated. On startup, `catch_up()` runs once and replicates unmapped **live text** channels in
+  the source category. Closed, removed or deleted mappings are skipped, so old tickets are never
+  recreated. A repeated ready event after a reconnect keeps the same session and does not run
+  catch-up again.
 - `MessageSync` stores every mirrored message in `message_mappings` with unique `source_message_id`
   and `dest_message_id`. A message ID that already exists is never sent back or sent twice. Bot and
   webhook messages are ignored by the event layer, and mapped IDs are ignored in the sync layer, so
@@ -472,8 +489,13 @@ docs/TICKET_SYNC_TEST_REPORT.md test report
 
 `settings`, `guild_config`, `channel_mappings`, `message_mappings`, `trigger_rules`,
 `trigger_executions`, `synchronization_logs`, `error_logs`, `message_templates`, `bot_sessions`,
-plus `pending_events` for the retry queue. WAL mode, foreign keys on, every write in
-`BEGIN IMMEDIATE`, schema created automatically on first start.
+`dashboard_sessions`, plus `pending_events` for the retry queue. WAL mode, foreign keys on, every
+write in `BEGIN IMMEDIATE` under one connection lock, schema created automatically on first start.
+
+Retention: at startup, logs and trigger executions older than `LOG_RETENTION_DAYS` are deleted
+(at least the newest 1,000 rows are kept), resolved error logs and finished retry events older than
+that are deleted, and expired panel sessions are removed. Open tickets, mappings and open errors
+are never deleted.
 
 ### Logged events
 
@@ -486,7 +508,8 @@ restarts, and are also written to the rotating log file.
 ### Reliability
 
 - discord.py reconnects automatically; disconnect and resume are logged.
-- Graceful shutdown (SIGINT/SIGTERM) stops the retry loop, closes the bot session row and the database.
+- Graceful shutdown (SIGINT/SIGTERM) stops the retry loop, drains or cancels pending sync tasks
+  (5 second limit), closes the bot session row, closes the gateway session and the database.
 - On start, sessions left `running` by a crash are marked `crashed`; mappings and pending events are
   restored from SQLite.
 - Missing channel, missing permission and API errors become error logs, plus a queue entry where a
@@ -495,6 +518,11 @@ restarts, and are also written to the rotating log file.
   Management → Retry.
 - Webhook permission problems fall back to a bot message with an embed that shows the author name.
   If webhooks are turned off in Advanced Settings, the same fallback is always used.
+- A retry whose ticket mapping was closed, removed or deleted is marked done instead of retried.
+- Attachment downloads accept only Discord CDN URLs (`cdn.discordapp.com`, `media.discordapp.net`,
+  `images-ext-1/2.discordapp.net`), with redirects disabled and `MAX_ATTACHMENT_MB` enforced.
+- If a failure happens after the destination channel was created but before the mapping was saved,
+  the orphan channel is deleted; the queued retry creates it again safely.
 
 ## Ticket Sync — first run checklist
 
@@ -516,8 +544,8 @@ restarts, and are also written to the rotating log file.
 ## Testing
 
 ```bash
-python -m pytest -q              # all tests: announcement bot + ticket sync (340)
-python -m pytest ticket_sync/tests -q   # ticket sync only (75)
+python -m pytest -q              # all tests: announcement bot + ticket sync (375)
+python -m pytest ticket_sync/tests -q   # ticket sync only (110)
 ```
 
 See `docs/TICKET_SYNC_TEST_REPORT.md` for details and the list of items that need a live Discord
@@ -531,7 +559,7 @@ connection to verify.
 - Reply references are shown as a quote line, not a native Discord reply pointer, because webhooks
   cannot set one.
 - Permission overwrites for roles or members that do not exist in the destination server are
-  skipped (logged at INFO). They are never mapped by name.
+  skipped (logged at WARNING). They are never mapped by name.
 - Messages larger than `MAX_ATTACHMENT_MB` total attachments are synced as links instead of files.
 - Forum channels are not replicated as tickets (text channels and threads are). Thread channels in
   mapped tickets are replicated where Discord allows thread creation.

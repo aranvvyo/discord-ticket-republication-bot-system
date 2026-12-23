@@ -9,6 +9,7 @@ import asyncio
 import io
 import logging
 from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 
 import aiohttp
 import discord
@@ -24,6 +25,20 @@ PERMISSION_KEYS = (
     "view_channel", "send_messages", "manage_channels", "manage_messages",
     "read_message_history", "manage_webhooks", "manage_threads", "embed_links", "attach_files",
 )
+
+# Attachment downloads may only touch Discord's own CDN hosts (SSRF guard).
+ALLOWED_ATTACHMENT_HOSTS = frozenset((
+    "cdn.discordapp.com", "media.discordapp.net",
+    "images-ext-1.discordapp.net", "images-ext-2.discordapp.net",
+))
+
+
+def is_allowed_attachment_url(url: str) -> bool:
+    try:
+        parsed = urlparse(str(url or ""))
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and (parsed.hostname or "").lower() in ALLOWED_ATTACHMENT_HOSTS
 
 
 def _channel_type_of(channel: Any) -> str:
@@ -233,7 +248,7 @@ class DiscordGateway(Gateway):
         except discord.HTTPException as exc:
             raise GatewayError(f"Discord rejected the permission update: {exc}") from None
         if skipped:
-            log.info("Permission copy skipped %s overwrite(s) that do not exist in the destination server", skipped)
+            log.warning("Permission copy skipped %s overwrite(s) that do not exist in the destination server", skipped)
         return True
 
     async def create_thread(self, guild_id: int, parent_channel_id: int, name: str,
@@ -409,10 +424,15 @@ class DiscordGateway(Gateway):
         return await message_info_from_discord(message, download=False)
 
     async def download_attachment(self, url: str, max_bytes: int) -> Optional[bytes]:
+        if not is_allowed_attachment_url(url):
+            log.warning("Refused attachment download from a non-Discord URL: %s", urlparse(str(url or "")).hostname)
+            return None
         try:
             if self._session is None or self._session.closed:
                 self._session = aiohttp.ClientSession()
-            async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as response:
+            async with self._session.get(
+                url, timeout=aiohttp.ClientTimeout(total=30), allow_redirects=False,
+            ) as response:
                 if response.status != 200:
                     return None
                 if response.content_length and response.content_length > max_bytes:
@@ -453,12 +473,13 @@ class DiscordGateway(Gateway):
             await self._session.close()
 
 
-async def message_info_from_discord(message: discord.Message, *, download: bool = False) -> MessageInfo:
+async def message_info_from_discord(message: discord.Message, *, download: bool = False,
+                                     max_bytes: int = 8 * 1024 * 1024) -> MessageInfo:
     author = message.author
     attachments: list[AttachmentInfo] = []
     for attachment in message.attachments:
         data: Optional[bytes] = None
-        if download and (attachment.size or 0) <= 8 * 1024 * 1024:
+        if download and (attachment.size or 0) <= max_bytes:
             try:
                 data = await attachment.read()
             except Exception:

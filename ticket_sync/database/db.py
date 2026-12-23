@@ -13,6 +13,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -84,14 +85,16 @@ class TicketDatabase:
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
-        conn = self._require()
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield conn
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
-        conn.execute("COMMIT")
+        # The lock covers the whole transaction: Flask and bot threads share one connection.
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
 
     def _fetchall(self, sql: str, params: tuple = ()) -> list[dict]:
         with self._lock:
@@ -711,6 +714,28 @@ class TicketDatabase:
     def get_latest_session(self) -> Optional[dict]:
         return self._fetchone("SELECT * FROM bot_sessions ORDER BY id DESC LIMIT 1")
 
+    # ------------------------------------------------------------------ admin panel sessions
+    def create_dashboard_session(self, token_hash: str, expires_at: str) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO dashboard_sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)",
+                (token_hash, M.utc_now(), expires_at),
+            )
+
+    def dashboard_session_valid(self, token_hash: str) -> bool:
+        row = self._fetchone(
+            "SELECT id FROM dashboard_sessions WHERE token_hash = ? AND revoked_at IS NULL "
+            "AND expires_at > ?", (token_hash, M.utc_now()),
+        )
+        return row is not None
+
+    def revoke_dashboard_session(self, token_hash: str) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE dashboard_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+                (M.utc_now(), token_hash),
+            )
+
     # ------------------------------------------------------------------ retry queue
     def enqueue_event(self, event_type: str, payload: dict, channel_mapping_id: Optional[int] = None,
                       max_attempts: int = 5, delay_seconds: float = 0.0) -> int:
@@ -824,6 +849,40 @@ class TicketDatabase:
             sql += " OR status = 'dead'"
         row = self._fetchone(sql)
         return int(row["total"]) if row else 0
+
+    # ------------------------------------------------------------------ retention
+    def prune_history(self, retention_days: int = 30, keep_rows: int = 1000) -> dict[str, int]:
+        """Delete old logs, resolved errors, finished events and old trigger records so the
+        database cannot grow forever. Open tickets and message mappings are never deleted."""
+        days = max(1, int(retention_days))
+        keep = max(100, int(keep_rows))
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        with self._tx() as conn:
+            logs = conn.execute(
+                "DELETE FROM synchronization_logs WHERE created_at < ?", (cutoff,)
+            ).rowcount
+            logs += conn.execute(
+                "DELETE FROM synchronization_logs WHERE id NOT IN "
+                "(SELECT id FROM synchronization_logs ORDER BY id DESC LIMIT ?)", (keep,)
+            ).rowcount
+            errors = conn.execute(
+                "DELETE FROM error_logs WHERE resolved = 1 AND created_at < ?", (cutoff,)
+            ).rowcount
+            events = conn.execute(
+                "DELETE FROM pending_events WHERE status = 'done' AND updated_at < ?", (cutoff,)
+            ).rowcount
+            executions = conn.execute(
+                "DELETE FROM trigger_executions WHERE executed_at < ?", (cutoff,)
+            ).rowcount
+            executions += conn.execute(
+                "DELETE FROM trigger_executions WHERE id NOT IN "
+                "(SELECT id FROM trigger_executions ORDER BY id DESC LIMIT ?)", (keep,)
+            ).rowcount
+            dashboard_sessions = conn.execute(
+                "DELETE FROM dashboard_sessions WHERE expires_at < ?", (cutoff,)
+            ).rowcount
+        return {"sync_logs": logs, "error_logs": errors, "pending_events": events,
+                "trigger_executions": executions, "dashboard_sessions": dashboard_sessions}
 
     # ------------------------------------------------------------------ statistics
     def get_stats(self) -> dict[str, Any]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 
-from ticket_sync.bot.gateway import BotIdentity, ChannelInfo, channel_marker
+from ticket_sync.bot.gateway import BotIdentity, channel_marker
 from ticket_sync.database import models as M
 from ticket_sync.tests.fakes import make_message
 
@@ -73,7 +73,7 @@ def test_new_ticket_is_replicated_with_exact_name_and_welcome(db, gateway, servi
 
 
 def test_channels_outside_source_category_are_ignored(db, gateway, service):
-    inside = gateway.add_channel(1001, "w", 1002)
+    gateway.add_channel(1001, "w", 1002)
     outside = gateway.add_channel(1001, "general", 5555)
     other_guild = gateway.add_channel(2001, "other", 2002)
     voice = gateway.add_channel(1001, "voice-room", 1002, channel_type="voice")
@@ -168,7 +168,7 @@ def test_restart_recovery_restores_mappings_and_catches_up(db, gateway, service,
     from ticket_sync.services.sync_service import SyncService
 
     old = gateway.add_channel(1001, "w", 1002)
-    new = gateway.add_channel(1001, "rgb-12345", 1002)
+    gateway.add_channel(1001, "rgb-12345", 1002)
     run(service.handle_channel_created(old))
     db.close()
 

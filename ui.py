@@ -14,7 +14,6 @@ import asyncio
 import io
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 import discord

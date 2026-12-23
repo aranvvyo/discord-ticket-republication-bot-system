@@ -213,6 +213,8 @@ class ChannelManager:
             source_channel_id=channel.channel_id,
         )
 
+        created_here = False
+        dest_channel = None
         try:
             dest_channel = await self.gateway.find_channel_by_marker(dest_guild_id, dest_category_id, marker)
             recovered = dest_channel is not None
@@ -221,6 +223,7 @@ class ChannelManager:
                     dest_guild_id, dest_category_id, name, marker, source=channel,
                     channel_type="text",
                 )
+                created_here = True
             try:
                 mapping = self.db.create_channel_mapping(
                     source_guild_id=source_guild_id, source_channel_id=channel.channel_id,
@@ -235,6 +238,14 @@ class ChannelManager:
                     existing = (self.db.get_mapping_by_source(channel.channel_id)
                                 or self.db.get_mapping_by_dest(dest_channel.channel_id))
                     if existing is not None:
+                        if created_here:
+                            # The mapping belongs to another channel: remove the orphan we created.
+                            try:
+                                await self.gateway.delete_channel(dest_guild_id, dest_channel.channel_id)
+                            except Exception as cleanup_exc:
+                                self.log.error("channel_replication",
+                                               f"Could not remove orphan channel {dest_channel.channel_id}: {cleanup_exc}",
+                                               channel_mapping_id=existing["id"])
                         self.log.sync(M.EVENT_DUPLICATE_PREVENTED,
                                       f"Ticket #{name} mapping already exists",
                                       channel_mapping_id=existing["id"],
@@ -249,6 +260,13 @@ class ChannelManager:
                 self.log.error("channel_permissions",
                                f"Permission copy failed for #{name}: {exc}", channel_mapping_id=mapping["id"])
         except Exception as exc:
+            if created_here and dest_channel is not None:
+                # A failure after channel creation must not leave an orphan destination channel.
+                try:
+                    await self.gateway.delete_channel(dest_guild_id, dest_channel.channel_id)
+                except Exception as cleanup_exc:
+                    self.log.error("channel_replication",
+                                   f"Could not remove orphan channel {dest_channel.channel_id}: {cleanup_exc}")
             self.log.error("channel_replication",
                            f"Could not replicate ticket #{name} (channel {channel.channel_id}): {exc}",
                            detail=traceback.format_exc(limit=6))

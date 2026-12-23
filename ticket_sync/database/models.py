@@ -97,6 +97,7 @@ MESSAGE_STATUS_PREVENTED = "prevented"
 
 TRIGGER_MATCH_MODES = ("partial", "exact", "starts_with", "regex")
 TRIGGER_TARGETS = ("source", "destination", "both")
+MAX_TRIGGER_TOTAL_DELAY = 30.0  # seconds between all response messages of one trigger
 
 # --- seeded defaults (only written when the database is created for the first time) --------
 DEFAULT_INITIAL_MESSAGES = (

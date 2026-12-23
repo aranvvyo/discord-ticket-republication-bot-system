@@ -6,7 +6,7 @@ and messages. It also supports targeted failures so retry and error paths can be
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Optional
 
 from ticket_sync.bot.gateway import (
     AttachmentInfo, BotIdentity, ChannelInfo, Gateway, GatewayError, GuildInfo, MessageInfo,

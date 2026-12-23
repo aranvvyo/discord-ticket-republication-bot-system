@@ -79,6 +79,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
     if not settings.dashboard_password:
         log.warning("DASHBOARD_PASSWORD is not set. The Admin Panel login is locked until you set it in .env.")
+    elif len(settings.dashboard_password) < 16:
+        log.warning("DASHBOARD_PASSWORD is shorter than 16 characters. Use a long random password.")
 
     host = args.host or settings.dashboard_host
     port = args.port or settings.dashboard_port
@@ -86,6 +88,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     app = create_app(service, settings)
     server, thread = serve_dashboard(app, host, port)
     log.info("Admin Panel: http://%s:%s", host, port)
+    if host == "0.0.0.0":
+        log.info("Admin Panel listens on all network interfaces (0.0.0.0). "
+                 "Use a strong DASHBOARD_PASSWORD or set DASHBOARD_HOST=127.0.0.1.")
 
     if args.dashboard_only:
         try:
