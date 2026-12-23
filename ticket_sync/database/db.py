@@ -601,27 +601,32 @@ class TicketDatabase:
     # ------------------------------------------------------------------ logs
     def log_sync(self, event_type: str, message: str, *, channel_mapping_id: Optional[int] = None,
                  source_channel_id: Optional[int] = None, dest_channel_id: Optional[int] = None,
-                 message_mapping_id: Optional[int] = None, detail: Optional[Any] = None) -> int:
+                 message_mapping_id: Optional[int] = None, detail: Optional[Any] = None,
+                 level: Optional[str] = None) -> int:
         if detail is not None and not isinstance(detail, str):
             detail = json.dumps(detail, default=str, ensure_ascii=False)
         with self._tx() as conn:
             cur = conn.execute(
                 "INSERT INTO synchronization_logs (event_type, channel_mapping_id, source_channel_id, "
-                "dest_channel_id, message_mapping_id, message, detail, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "dest_channel_id, message_mapping_id, message, detail, level, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (event_type, channel_mapping_id, source_channel_id, dest_channel_id,
                  message_mapping_id, (message or "")[:1000], (detail or "")[:4000] if detail else None,
-                 M.utc_now()),
+                 level or "info", M.utc_now()),
             )
             return cur.lastrowid
 
     def list_sync_logs(self, limit: int = 100, offset: int = 0, event_type: Optional[str] = None,
-                       mapping_id: Optional[int] = None, search: Optional[str] = None) -> list[dict]:
+                       mapping_id: Optional[int] = None, search: Optional[str] = None,
+                       level: Optional[str] = None) -> list[dict]:
         sql = "SELECT * FROM synchronization_logs WHERE 1 = 1"
         params: list[Any] = []
         if event_type:
             sql += " AND event_type = ?"
             params.append(event_type)
+        if level:
+            sql += " AND level = ?"
+            params.append(level)
         if mapping_id is not None:
             sql += " AND channel_mapping_id = ?"
             params.append(mapping_id)
@@ -779,6 +784,17 @@ class TicketDatabase:
                 "UPDATE message_mappings SET status = 'failed', updated_at = ? "
                 "WHERE channel_mapping_id = ? AND status = 'failed'",
                 (now, channel_mapping_id),
+            )
+            return cur.rowcount
+
+    def retry_all_failed_events(self) -> int:
+        """Re-queue every pending and dead event (the panel's Retry failed events button)."""
+        now = M.utc_now()
+        with self._tx() as conn:
+            cur = conn.execute(
+                "UPDATE pending_events SET status = 'pending', attempts = 0, next_attempt_at = ?, "
+                "updated_at = ?, last_error = NULL WHERE status IN ('pending', 'dead')",
+                (now, now),
             )
             return cur.rowcount
 

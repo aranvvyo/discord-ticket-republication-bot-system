@@ -36,21 +36,31 @@ class LogService:
         value = " ".join((text or "").split())
         return value if len(value) <= limit else value[: limit - 1] + "…"
 
+    @staticmethod
+    def level_for(event_type: str) -> str:
+        if event_type == "sync_failed":
+            return "error"
+        if event_type in ("duplicate_prevented", "trigger_skipped", "channel_skipped"):
+            return "warning"
+        return "info"
+
     def sync(self, event_type: str, message: str, *, channel_mapping_id: Optional[int] = None,
              source_channel_id: Optional[int] = None, dest_channel_id: Optional[int] = None,
-             message_mapping_id: Optional[int] = None, detail: Any = None) -> int:
+             message_mapping_id: Optional[int] = None, detail: Any = None,
+             level: Optional[str] = None) -> int:
         safe_message = self.redact(message)
         safe_detail = self.redact(detail) if detail is not None else None
+        safe_level = level or self.level_for(event_type)
         log_id = self.db.log_sync(
             event_type, safe_message, channel_mapping_id=channel_mapping_id,
             source_channel_id=source_channel_id, dest_channel_id=dest_channel_id,
-            message_mapping_id=message_mapping_id, detail=safe_detail,
+            message_mapping_id=message_mapping_id, detail=safe_detail, level=safe_level,
         )
         log.info("[%s] %s", event_type, safe_message)
         if self.bus is not None:
             self.bus.publish({
-                "type": "log", "id": log_id, "event_type": event_type, "message": safe_message,
-                "channel_mapping_id": channel_mapping_id,
+                "type": "log", "id": log_id, "event_type": event_type, "level": safe_level,
+                "message": safe_message, "channel_mapping_id": channel_mapping_id,
             })
         return log_id
 

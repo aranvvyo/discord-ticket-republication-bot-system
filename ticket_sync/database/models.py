@@ -40,6 +40,7 @@ DEFAULT_BEHAVIOUR_SETTINGS = {
 # --- log event types -----------------------------------------------------------------------
 EVENT_TICKET_DETECTED = "ticket_detected"
 EVENT_CHANNEL_REPLICATED = "channel_replicated"
+EVENT_CHANNEL_SKIPPED = "channel_skipped"
 EVENT_CHANNEL_UPDATED = "channel_updated"
 EVENT_CHANNEL_DELETED = "channel_deleted"
 EVENT_MESSAGE_SYNCHRONIZED = "message_synchronized"
@@ -47,8 +48,9 @@ EVENT_MESSAGE_EDITED = "message_edited"
 EVENT_MESSAGE_DELETED = "message_deleted"
 EVENT_TRIGGER_EXECUTED = "trigger_executed"
 EVENT_TRIGGER_SKIPPED = "trigger_skipped"
+EVENT_TICKET_SETUP = "ticket_setup"
 EVENT_DUPLICATE_PREVENTED = "duplicate_prevented"
-EVENT_SYNC_FAILED = "synchronization_failed"
+EVENT_SYNC_FAILED = "sync_failed"
 EVENT_BOT_DISCONNECTED = "bot_disconnected"
 EVENT_BOT_RECONNECTED = "bot_reconnected"
 EVENT_OWNER_REPLY = "owner_reply"
@@ -57,6 +59,7 @@ EVENT_RETRY_EXECUTED = "retry_executed"
 SYNC_LOG_EVENT_TYPES = (
     EVENT_TICKET_DETECTED,
     EVENT_CHANNEL_REPLICATED,
+    EVENT_CHANNEL_SKIPPED,
     EVENT_CHANNEL_UPDATED,
     EVENT_CHANNEL_DELETED,
     EVENT_MESSAGE_SYNCHRONIZED,
@@ -64,6 +67,7 @@ SYNC_LOG_EVENT_TYPES = (
     EVENT_MESSAGE_DELETED,
     EVENT_TRIGGER_EXECUTED,
     EVENT_TRIGGER_SKIPPED,
+    EVENT_TICKET_SETUP,
     EVENT_DUPLICATE_PREVENTED,
     EVENT_SYNC_FAILED,
     EVENT_BOT_DISCONNECTED,

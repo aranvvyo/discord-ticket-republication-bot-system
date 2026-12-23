@@ -7,7 +7,7 @@ import re
 from collections import Counter
 from typing import Any, Optional
 
-from flask import Blueprint, Response, current_app, jsonify, request, send_from_directory, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, send_from_directory, session, stream_with_context
 
 from ticket_sync.bot.owner_reply import OwnerReplyError
 from ticket_sync.database import models as M
@@ -38,6 +38,19 @@ def _body() -> dict[str, Any]:
 
 def _error(message: str, status: int = 400):
     return jsonify({"error": message}), status
+
+
+def _owner_session() -> bool:
+    """True only when the signed-in session belongs to the configured OWNER_USER_ID."""
+    svc = _svc()
+    try:
+        return int(session.get("owner_id")) == int(svc.runtime.owner_user_id)
+    except (TypeError, ValueError):
+        return False
+
+
+def _owner_only_error():
+    return _error("Only the owner can create, edit, enable or disable triggers.", 403)
 
 
 def _settings_payload(svc) -> dict[str, Any]:
@@ -418,17 +431,22 @@ def triggers_list():
 @bp.post("/triggers")
 @api_login_required
 def trigger_create():
-    db = _svc().db
+    svc = _svc()
+    if not _owner_session():
+        return _owner_only_error()
+    db = svc.db
     data, problem = _validate_trigger(_body())
     if problem:
         return _error(problem)
-    trigger = db.create_trigger(created_by=current_app.config.get("OWNER_ID"), **data)
+    trigger = db.create_trigger(created_by=svc.runtime.owner_user_id, **data)
     return jsonify({"trigger": trigger}), 201
 
 
 @bp.put("/triggers/<int:trigger_id>")
 @api_login_required
 def trigger_update(trigger_id: int):
+    if not _owner_session():
+        return _owner_only_error()
     db = _svc().db
     if db.get_trigger(trigger_id) is None:
         return _error("Trigger not found.", 404)
@@ -442,6 +460,8 @@ def trigger_update(trigger_id: int):
 @bp.delete("/triggers/<int:trigger_id>")
 @api_login_required
 def trigger_delete(trigger_id: int):
+    if not _owner_session():
+        return _owner_only_error()
     db = _svc().db
     if not db.delete_trigger(trigger_id):
         return _error("Trigger not found.", 404)
@@ -451,6 +471,8 @@ def trigger_delete(trigger_id: int):
 @bp.post("/triggers/<int:trigger_id>/toggle")
 @api_login_required
 def trigger_toggle(trigger_id: int):
+    if not _owner_session():
+        return _owner_only_error()
     db = _svc().db
     trigger = db.get_trigger(trigger_id)
     if trigger is None:
@@ -549,9 +571,14 @@ def logs_list():
         return _error("limit and offset must be numbers.")
     event_type = (request.args.get("event_type") or "").strip() or None
     search = (request.args.get("search") or "").strip() or None
+    level = (request.args.get("level") or "").strip().lower() or None
+    if level is not None and level not in ("info", "warning", "error"):
+        return _error("level must be info, warning or error.")
     return jsonify({
-        "logs": db.list_sync_logs(limit=limit, offset=offset, event_type=event_type, search=search),
+        "logs": db.list_sync_logs(limit=limit, offset=offset, event_type=event_type,
+                                  search=search, level=level),
         "event_types": list(M.SYNC_LOG_EVENT_TYPES),
+        "levels": ["info", "warning", "error"],
     })
 
 
@@ -621,6 +648,47 @@ def settings_update():
     except SettingError as exc:
         return _error(str(exc))
     return jsonify({"settings": _settings_payload(svc)})
+
+
+@bp.post("/settings/reset")
+@api_login_required
+def settings_reset():
+    svc = _svc()
+    key = str(_body().get("key") or "").strip()
+    try:
+        value = svc.runtime.reset_to_env(key)
+    except SettingError as exc:
+        return _error(str(exc))
+    if key in ("source_guild_id", "source_category_id", "dest_guild_id", "dest_category_id") \
+            and svc.gateway is not None:
+        svc.call(svc.check_guilds())
+    svc.log.sync(M.EVENT_CHANNEL_UPDATED,
+                 f"Setting {key} was reset to the .env value from the Admin Panel")
+    payload = _servers_payload(svc)
+    payload.update({
+        "key": key, "value": value, "settings": _settings_payload(svc),
+        "environment": {
+            "bot_token_configured": bool(_settings().bot_token),
+            "dashboard_password_configured": bool(_settings().dashboard_password),
+            "database_path": str(_settings().database_path),
+            "log_file": str(_settings().log_file),
+            "images_dir": str(_settings().generated_images_dir),
+            "editable_keys": list(EDITABLE_KEYS),
+        },
+    })
+    return jsonify(payload)
+
+
+@bp.post("/retry-failed")
+@api_login_required
+def retry_failed():
+    svc = _svc()
+    count = svc.db.retry_all_failed_events()
+    if svc.retry is not None:
+        svc.retry.wake()
+    svc.log.sync(M.EVENT_RETRY_EXECUTED,
+                 f"Manual retry requested from the Admin Panel for {count} failed event(s)")
+    return jsonify({"queued": count, "message": f"{count} failed event(s) queued for retry."})
 
 
 # ------------------------------------------------------------------ images

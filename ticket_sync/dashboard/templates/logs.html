@@ -4,6 +4,12 @@
   <div class="card-head">
     <h2>Synchronization log</h2>
     <div class="row">
+      <select id="logLevel" style="width: 160px;">
+        <option value="">All levels</option>
+        <option value="info">Info</option>
+        <option value="warning">Warning</option>
+        <option value="error">Error</option>
+      </select>
       <select id="logEventType" style="width: 220px;"><option value="">All event types</option></select>
       <input type="search" id="logSearch" placeholder="Search text or detail" style="width: 220px;">
       <button class="btn btn-ghost btn-sm" id="logRefresh" type="button">Refresh</button>

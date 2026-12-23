@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import logging
 import traceback
 from typing import Optional
 
@@ -20,6 +21,8 @@ from ticket_sync.services.settings_service import RuntimeSettings
 
 from . import embeds
 from .gateway import Gateway, GatewayError, ChannelInfo, channel_marker
+
+log = logging.getLogger("ticket_sync.channels")
 
 
 class ChannelManager:
@@ -34,19 +37,40 @@ class ChannelManager:
         self.images = images
 
     # ------------------------------------------------------------------ events
+    def _skip(self, channel: ChannelInfo, reason: str) -> None:
+        """Record why a new channel was not replicated. No skip is silent."""
+        message = (f"Skipped channel #{channel.name} ({channel.channel_id}) in guild {channel.guild_id} "
+                   f"(category {channel.category_id}, type {channel.channel_type}): {reason}")
+        log.info(message)
+        source_id = channel.channel_id if channel.guild_id == self.runtime.source_guild_id else None
+        self.log.sync(M.EVENT_CHANNEL_SKIPPED, message, source_channel_id=source_id)
+
     async def handle_channel_created(self, channel: ChannelInfo) -> Optional[dict]:
         if not self.runtime.sync_enabled:
+            self._skip(channel, "sync_enabled is OFF")
             return None
         if channel.guild_id == self.runtime.source_guild_id:
             if channel.is_thread:
                 return await self.replicate_thread(channel, from_source=True)
             if channel.category_id != self.runtime.source_category_id:
+                self._skip(channel,
+                           f"wrong category: channel category {channel.category_id} is not the "
+                           f"source category {self.runtime.source_category_id}")
                 return None
             if channel.channel_type != "text":
+                self._skip(channel, f"not a text channel (type {channel.channel_type})")
                 return None
             return await self.replicate_source_channel(channel)
-        if channel.guild_id == self.runtime.dest_guild_id and channel.is_thread:
-            return await self.replicate_thread(channel, from_source=False)
+        if channel.guild_id == self.runtime.dest_guild_id:
+            if channel.is_thread:
+                return await self.replicate_thread(channel, from_source=False)
+            self._skip(channel,
+                       f"wrong guild: destination server channel is not a source ticket "
+                       f"(destination guild {channel.guild_id}, source guild {self.runtime.source_guild_id})")
+            return None
+        self._skip(channel,
+                   f"wrong guild: guild {channel.guild_id} is not the source server "
+                   f"{self.runtime.source_guild_id}")
         return None
 
     async def handle_channel_updated(self, before: ChannelInfo, after: ChannelInfo,
@@ -239,12 +263,57 @@ class ChannelManager:
                 dest_channel_id=dest_channel.channel_id,
             )
         if run_welcome:
-            await self._post_ticket_embed(mapping, name)
-            await self.trigger_engine.send_initial_messages(mapping)
-            await self.trigger_engine.evaluate(mapping)
+            await self._run_welcome_steps(mapping, name)
         return mapping
 
-    async def _post_ticket_embed(self, mapping: dict, name: str) -> None:
+    async def _run_welcome_steps(self, mapping: dict, name: str) -> None:
+        """Run the three ticket steps in order. Each step logs success or failure; one
+        failing step never stops the next one."""
+        ids = {"channel_mapping_id": mapping["id"], "source_channel_id": mapping["source_channel_id"],
+               "dest_channel_id": mapping["dest_channel_id"]}
+        # Step 1: initial messages.
+        try:
+            rows = await self.trigger_engine.send_initial_messages(mapping)
+            self.log.sync(
+                M.EVENT_TICKET_SETUP,
+                f"Step 1/3 initial messages for #{name}: succeeded ({len(rows)} message(s))"
+                if rows else f"Step 1/3 initial messages for #{name}: nothing sent (disabled or no templates)",
+                **ids,
+            )
+        except Exception as exc:
+            self.log.error("initial_messages", f"Initial messages step failed for #{name}: {exc}",
+                           detail=traceback.format_exc(limit=4), channel_mapping_id=mapping["id"])
+            self.log.sync(M.EVENT_SYNC_FAILED, f"Initial messages step failed for #{name}: {exc}", **ids)
+        # Step 2: Pillow ticket-created embed.
+        try:
+            posted = await self._post_ticket_embed(mapping, name)
+            if posted:
+                self.log.sync(M.EVENT_TICKET_SETUP,
+                              f"Step 2/3 ticket created embed for #{name}: succeeded", **ids)
+            else:
+                self.log.sync(M.EVENT_SYNC_FAILED,
+                              f"Step 2/3 ticket created embed for #{name}: failed", **ids)
+        except Exception as exc:
+            self.log.error("embed", f"Ticket created embed step failed for #{name}: {exc}",
+                           detail=traceback.format_exc(limit=4), channel_mapping_id=mapping["id"])
+            self.log.sync(M.EVENT_SYNC_FAILED, f"Ticket created embed step failed for #{name}: {exc}", **ids)
+        # Step 3: owner keyword triggers.
+        try:
+            results = await self.trigger_engine.evaluate(mapping)
+            executed = sum(1 for item in results if item.get("status") == "executed")
+            skipped = sum(1 for item in results if item.get("status") == "skipped")
+            failed = sum(1 for item in results if item.get("status") == "failed")
+            self.log.sync(
+                M.EVENT_TICKET_SETUP,
+                f"Step 3/3 keyword triggers for #{name}: {executed} executed, {skipped} skipped, {failed} failed",
+                **ids,
+            )
+        except Exception as exc:
+            self.log.error("trigger", f"Keyword trigger step failed for #{name}: {exc}",
+                           detail=traceback.format_exc(limit=4), channel_mapping_id=mapping["id"])
+            self.log.sync(M.EVENT_SYNC_FAILED, f"Keyword trigger step failed for #{name}: {exc}", **ids)
+
+    async def _post_ticket_embed(self, mapping: dict, name: str) -> bool:
         try:
             image = self.images.generate(
                 "ticket", f'Ticket "{name}"',
@@ -256,10 +325,13 @@ class ChannelManager:
                 ticket_name=name, source_channel_id=mapping["source_channel_id"],
                 dest_channel_id=mapping["dest_channel_id"], image_filename=image.name,
             )
-            await self.message_sync.send_dest_embed(mapping, embed, [(image.name, image.read_bytes())])
+            row = await self.message_sync.send_dest_embed(
+                mapping, embed, [(image.name, image.read_bytes())])
+            return row is not None
         except Exception as exc:
             self.log.error("embed", f"Ticket graphic failed for #{name}: {exc}",
                            channel_mapping_id=mapping["id"])
+            return False
 
     async def replicate_thread(self, thread: ChannelInfo, *, from_source: bool) -> Optional[dict]:
         existing = self.db.get_mapping_by_source(thread.channel_id) or self.db.get_mapping_by_dest(thread.channel_id)

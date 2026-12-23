@@ -62,7 +62,8 @@ def test_owner_reply_in_destination_reaches_source_as_owner_label(db, gateway, s
     user_msg = make_message(70101, source.channel_id, "Hi", guild_id=1001, display_name="User")
     run(service.handle_message(user_msg))
     # Initial "Hii"/"Hi" are visible in the destination too
-    assert [m.content for m in gateway.messages_in(dest.channel_id)][-3:] == ["Hii", "Hi", "Hi"]
+    dest_texts = [m.content for m in gateway.messages_in(dest.channel_id) if m.content]
+    assert dest_texts == ["Hii", "Hi", "Hi"]
 
     owner_message = make_message(71001, dest.channel_id, "Hello", guild_id=2001, author_id=OWNER_ID,
                                  display_name="Arnav", author_name="arnav")

@@ -479,7 +479,7 @@ plus `pending_events` for the retry queue. WAL mode, foreign keys on, every writ
 
 `ticket_detected`, `channel_replicated`, `channel_updated`, `channel_deleted`,
 `message_synchronized`, `message_edited`, `message_deleted`, `trigger_executed`,
-`trigger_skipped`, `duplicate_prevented`, `synchronization_failed`, `bot_disconnected`,
+`trigger_skipped`, `duplicate_prevented`, `sync_failed`, `channel_skipped`, `ticket_setup`, `bot_disconnected`,
 `bot_reconnected`, `owner_reply`, `retry_executed`. Logs are stored in SQLite, so they survive
 restarts, and are also written to the rotating log file.
 

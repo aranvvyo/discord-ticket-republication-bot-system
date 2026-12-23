@@ -122,6 +122,46 @@ def test_restart_continues_without_duplicate_channels_or_messages(db, gateway, t
     db2.close()
 
 
+def test_startup_diagnostics_logs_each_check_and_warns_on_db_env_mismatch(db, gateway, service, caplog):
+    import logging as _logging
+    with caplog.at_level(_logging.INFO, logger="ticket_sync.service"):
+        run(service.startup_diagnostics())
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("bot is a member of source server" in m for m in messages)
+    assert any("bot is a member of destination server" in m for m in messages)
+    assert any("source category 1002 permissions OK" in m for m in messages)
+    assert any("destination category 2002 permissions OK" in m for m in messages)
+    assert any("effective source_category_id: database=1002 .env=1002" in m for m in messages)
+    assert any("sync_enabled is ON" in m for m in messages)
+    assert db.list_error_logs(category="config") == []
+
+    # Change the database category so it differs from .env: the warning must show both values.
+    service.runtime.update({"source_category_id": "7777"})
+    caplog.clear()
+    with caplog.at_level(_logging.INFO, logger="ticket_sync.service"):
+        run(service.startup_diagnostics())
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("source_category_id differs from .env: database=7777, .env=1002" in m for m in messages)
+    errors = db.list_error_logs(category="config")
+    assert len(errors) == 1 and "7777" in errors[0]["message"]
+
+
+def test_startup_diagnostics_reports_missing_membership_permissions_and_sync_off(db, gateway, service, caplog):
+    import logging as _logging
+    gateway.fail_guilds.add(1001)
+    gateway.missing_permissions = {"manage_channels"}
+    service.runtime.update({"sync_enabled": False})
+    with caplog.at_level(_logging.INFO, logger="ticket_sync.service"):
+        run(service.startup_diagnostics())
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("NOT a member of the source server 1001" in m for m in messages)
+    assert any("destination category 2002 is missing permissions: Manage Channels" in m for m in messages)
+    assert any("sync_enabled is OFF" in m for m in messages)
+    assert db.list_error_logs(category="guild_check")
+    assert db.list_error_logs(category="permissions")
+    assert db.list_error_logs(category="config")
+
+
 def test_intents_request_required_events():
     intents = events.build_intents()
     assert intents.guilds is True

@@ -342,6 +342,16 @@
         toast('Server configuration saved.', 'success');
       } catch (err) { toast(err.message, 'error'); }
     });
+    form.addEventListener('click', async (event) => {
+      const button = event.target.closest('button[data-reset]');
+      if (!button) return;
+      const key = button.dataset.reset;
+      try {
+        const data = await api('/api/settings/reset', { method: 'POST', body: { key } });
+        render(data);
+        toast(`${key} reset to the .env value.`, 'success');
+      } catch (err) { toast(err.message, 'error'); }
+    });
   }
 
   /* ================================================================== TICKETS */
@@ -828,7 +838,9 @@
     async function load() {
       const params = new URLSearchParams();
       const eventType = el('logEventType').value;
+      const level = el('logLevel') ? el('logLevel').value : '';
       const search = el('logSearch').value.trim();
+      if (level) params.set('level', level);
       if (eventType) params.set('event_type', eventType);
       if (search) params.set('search', search);
       params.set('limit', '150');
@@ -848,7 +860,7 @@
         tbody.innerHTML = data.logs.length
           ? data.logs.map((log) => `<tr>` +
               `<td data-label="Time">${esc(fmtTime(log.created_at))}</td>` +
-              `<td data-label="Event">${badge(eventLabel(log.event_type), log.event_type === 'duplicate_prevented' ? 'amber' : (String(log.event_type).includes('fail') || log.event_type === 'bot_disconnected' ? 'red' : 'blue'))}</td>` +
+              `<td data-label="Event">${badge(eventLabel(log.event_type), log.level === 'error' || String(log.event_type).includes('fail') || log.event_type === 'bot_disconnected' ? 'red' : (log.level === 'warning' || log.event_type === 'duplicate_prevented' ? 'amber' : 'blue'))} <span class="cell-sub">${esc(log.level || 'info')}</span></td>` +
               `<td data-label="Message">${esc(log.message)}</td>` +
               `<td data-label="Detail"><span class="cell-sub pre-line">${esc(log.detail || '—')}</span></td></tr>`).join('')
           : '<tr><td colspan="4" class="empty">No log entries match this filter.</td></tr>';
@@ -858,6 +870,7 @@
     }
 
     el('logEventType').addEventListener('change', load);
+    if (el('logLevel')) el('logLevel').addEventListener('change', load);
     el('logSearch').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 300); });
     el('logRefresh').addEventListener('click', load);
     await load();
@@ -901,6 +914,15 @@
     });
     el('errorFilter').addEventListener('change', load);
     el('errorRefresh').addEventListener('click', load);
+    if (el('retryFailedBtn')) {
+      el('retryFailedBtn').addEventListener('click', async () => {
+        try {
+          const data = await api('/api/retry-failed', { method: 'POST', body: {} });
+          toast(data.message, 'success');
+          await load();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    }
     el('resolveAllBtn').addEventListener('click', () => {
       confirmModal('Resolve all errors', 'Mark every open error entry as resolved? The log entries are kept.', 'Resolve all', async () => {
         try {
@@ -921,8 +943,8 @@
     function render(data) {
       booleans.forEach((key) => { const input = el(key); if (input) input.checked = Boolean(data.settings[key]); });
       numbers.forEach((key) => { const input = el(key); if (input) input.value = data.settings[key]; });
-      const env = data.environment || {};
-      el('envInfo').innerHTML =
+      const env = data.environment;
+      if (env) el('envInfo').innerHTML =
         `<dt>Bot token</dt><dd>${env.bot_token_configured ? badge('configured in .env', 'green') : badge('not set', 'red')} <span class="cell-sub">value never shown</span></dd>` +
         `<dt>Dashboard password</dt><dd>${env.dashboard_password_configured ? badge('configured in .env', 'green') : badge('not set — login locked', 'red')} <span class="cell-sub">value never shown</span></dd>` +
         `<dt>Database</dt><dd><code>${esc(env.database_path)}</code></dd>` +
@@ -943,6 +965,16 @@
         const data = await api('/api/settings', { method: 'POST', body: payload });
         render(data);
         toast('Settings saved.', 'success');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    el('settingsForm').addEventListener('click', async (event) => {
+      const button = event.target.closest('button[data-reset]');
+      if (!button) return;
+      const key = button.dataset.reset;
+      try {
+        const data = await api('/api/settings/reset', { method: 'POST', body: { key } });
+        render(data);
+        toast(`${key} reset to the .env value.`, 'success');
       } catch (err) { toast(err.message, 'error'); }
     });
 

@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import discord  # noqa: E402
+
 from logging_config import configure_logging  # noqa: E402
 from ticket_sync.bot.discord_gateway import DiscordGateway  # noqa: E402
 from ticket_sync.bot.main import TicketSyncBot  # noqa: E402
@@ -113,6 +115,19 @@ def main(argv: Optional[list[str]] = None) -> int:
                 await bot.start(settings.bot_token)  # type: ignore[union-attr]
         except asyncio.CancelledError:
             log.info("Shutdown requested")
+        except discord.PrivilegedIntentsRequired as exc:
+            message = ("Discord rejected the login: the privileged intents Server Members and "
+                       "Message Content are not enabled in the Discord Developer Portal. "
+                       "Open the bot application -> Bot -> Privileged Gateway Intents, enable "
+                       "Server Members Intent and Message Content Intent, save, then restart.")
+            log.error("%s (%s)", message, exc)
+            if bot is not None and bot.service is not None:
+                bot.service.log.error("intents", message, detail=str(exc))
+        except discord.LoginFailure:
+            message = "Discord rejected the bot token. Check TICKET_SYNC_BOT_TOKEN in .env."
+            log.error(message)
+            if bot is not None and bot.service is not None:
+                bot.service.log.error("auth", message)
         except Exception as exc:
             log.error("Bot stopped with an error: %s", exc)
 

@@ -38,6 +38,11 @@ class TicketSyncBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         log.info("Ticket sync bot starting")
+        intents = self.intents
+        log.info(
+            "Intents requested: guilds=%s guild_messages=%s message_content=%s members=%s",
+            intents.guilds, intents.guild_messages, intents.message_content, intents.members,
+        )
 
     async def on_ready(self) -> None:
         if self._ready():

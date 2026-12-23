@@ -400,6 +400,95 @@ def test_logs_and_errors_api(ticket_settings, service, db):
     assert resolved_all.get_json()["resolved"] == 1
 
 
+def test_trigger_editing_is_owner_only(ticket_settings, service, db):
+    client = make_client(service, ticket_settings)
+    csrf = login(client)
+    headers = auth_headers(csrf)
+    seeded = db.list_triggers()[0]
+
+    # The logged-in owner (OWNER_USER_ID) can create and edit triggers.
+    created = client.post("/api/triggers", headers=headers, json={
+        "name": "Owner rule", "keyword": "vip", "responses": "Hello"})
+    assert created.status_code == 201
+    trigger = created.get_json()["trigger"]
+    assert trigger["created_by"] == service.runtime.owner_user_id
+    assert client.put(f"/api/triggers/{trigger['id']}", headers=headers,
+                      json={"responses": "Updated"}).status_code == 200
+
+    # When the configured owner ID changes, the old session is no longer the owner.
+    service.runtime.update({"owner_user_id": "6006"})
+    denied = client.post("/api/triggers", headers=headers, json={
+        "name": "Not allowed", "keyword": "x", "responses": "Hi"})
+    assert denied.status_code == 403
+    assert "owner" in denied.get_json()["error"].lower()
+    assert client.put(f"/api/triggers/{trigger['id']}", headers=headers,
+                      json={"responses": "Hacked"}).status_code == 403
+    assert client.post(f"/api/triggers/{trigger['id']}/toggle", headers=headers,
+                       json={"enabled": False}).status_code == 403
+    assert client.delete(f"/api/triggers/{trigger['id']}", headers=headers).status_code == 403
+    assert client.post(f"/api/triggers/{seeded['id']}/toggle", headers=headers,
+                       json={"enabled": True}).status_code == 403
+    # Nothing changed in the database.
+    assert db.get_trigger(trigger["id"])["responses"] == ["Updated"]
+    assert db.get_trigger(seeded["id"])["enabled"] is False
+
+
+def test_panel_buttons_and_reset_retry_endpoints(ticket_settings, service, gateway, db):
+    client = make_client(service, ticket_settings)
+    csrf = login(client)
+    headers = auth_headers(csrf)
+    for path, needle in (("/authentication", b"Check permissions"),
+                         ("/errors", b"Retry failed events"),
+                         ("/settings", b"Reset to .env"),
+                         ("/servers", b"Reset to .env value"),
+                         ("/logs", b'id="logLevel"')):
+        page = client.get(path)
+        assert page.status_code == 200 and needle in page.data, path
+
+    # Reset one setting to its .env value.
+    assert client.post("/api/settings", headers=headers,
+                       json={"sync_edits": False, "retry_max_attempts": 9}).status_code == 200
+    reset = client.post("/api/settings/reset", headers=headers, json={"key": "sync_edits"})
+    assert reset.status_code == 200
+    assert reset.get_json()["value"] == "1"
+    assert reset.get_json()["settings"]["sync_edits"] is True
+    assert service.runtime.sync_edits is True
+    assert client.post("/api/settings/reset", headers=headers, json={"key": "nope"}).status_code == 400
+
+    assert client.post("/api/servers", headers=headers,
+                       json={"source_category_id": "7777"}).status_code == 200
+    reset_server = client.post("/api/settings/reset", headers=headers,
+                               json={"key": "source_category_id"})
+    assert reset_server.status_code == 200
+    assert reset_server.get_json()["source_category_id"] == 1002
+    assert reset_server.get_json()["source"]["category_id"] == 1002
+
+    # Retry failed events re-queues dead and pending events.
+    mapping = db.create_channel_mapping(
+        source_guild_id=1001, source_channel_id=10, source_channel_name="w",
+        dest_guild_id=2001, dest_channel_id=20, dest_channel_name="w",
+    )
+    event_id = db.enqueue_event("message", {"x": 1}, channel_mapping_id=mapping["id"])
+    db.mark_event_dead(event_id, 3, "gave up")
+    retried = client.post("/api/retry-failed", headers=headers, json={})
+    assert retried.status_code == 200 and retried.get_json()["queued"] == 1
+    assert db.get_event(event_id)["status"] == "pending"
+
+
+def test_logs_level_filter_api(ticket_settings, service, db):
+    db.log_sync(M.EVENT_SYNC_FAILED, "failed sync", level="error")
+    db.log_sync(M.EVENT_CHANNEL_SKIPPED, "skipped channel", level="warning")
+    db.log_sync(M.EVENT_TICKET_DETECTED, "ticket seen", level="info")
+    client = make_client(service, ticket_settings)
+    login(client)
+    data = client.get("/api/logs?level=warning").get_json()
+    assert data["levels"] == ["info", "warning", "error"]
+    assert len(data["logs"]) == 1 and data["logs"][0]["message"] == "skipped channel"
+    assert len(client.get("/api/logs?level=error").get_json()["logs"]) == 1
+    assert len(client.get("/api/logs").get_json()["logs"]) == 3
+    assert client.get("/api/logs?level=loud").status_code == 400
+
+
 def test_live_messages_api_and_sse_stream(ticket_settings, service, gateway):
     source, dest, mapping = replicate(service, gateway)
     run(service.handle_message(make_message(62001, source.channel_id, "live text", guild_id=1001)))

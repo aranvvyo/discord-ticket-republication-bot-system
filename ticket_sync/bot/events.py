@@ -51,6 +51,10 @@ def on_guild_channel_create(bot: discord.Client, service: SyncService, gateway: 
     if isinstance(channel, discord.Thread):
         return  # handled by on_thread_create
     info = channel_info_from_discord(channel)
+    log.info(
+        "on_guild_channel_create: guild_id=%s category_id=%s channel_id=%s name=%s type=%s",
+        info.guild_id, info.category_id, info.channel_id, info.name, info.channel_type,
+    )
     service.spawn(service.handle_channel_created(info), "channel_create")
 
 
@@ -161,4 +165,4 @@ def on_guild_remove(bot: discord.Client, service: SyncService, gateway: DiscordG
                     guild: discord.Guild) -> None:
     if service is not None:
         service.log.error("guild", f"The bot was removed from server {guild.name} ({guild.id}).")
-        service.log.sync("synchronization_failed", f"Bot removed from server {guild.name} ({guild.id})")
+        service.log.sync("sync_failed", f"Bot removed from server {guild.name} ({guild.id})")

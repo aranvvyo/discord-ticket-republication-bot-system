@@ -5,45 +5,49 @@
   <form id="settingsForm" autocomplete="off">
     <div class="switch-row">
       <div><div class="title">Synchronization enabled</div><div class="desc">Master switch for replication, messages, edits and deletes.</div></div>
-      <label class="checkbox"><input type="checkbox" id="sync_enabled" name="sync_enabled"></label>
+      <div class="row"><button class="btn btn-ghost btn-sm" type="button" data-reset="sync_enabled">Reset to .env</button><label class="checkbox"><input type="checkbox" id="sync_enabled" name="sync_enabled"></label></div>
     </div>
     <div class="switch-row">
       <div><div class="title">Mirror deletions</div><div class="desc">Closing a ticket in one server closes its mapped channel in the other server.</div></div>
-      <label class="checkbox"><input type="checkbox" id="mirror_deletions" name="mirror_deletions"></label>
+      <div class="row"><button class="btn btn-ghost btn-sm" type="button" data-reset="mirror_deletions">Reset to .env</button><label class="checkbox"><input type="checkbox" id="mirror_deletions" name="mirror_deletions"></label></div>
     </div>
     <div class="switch-row">
       <div><div class="title">Synchronize edits</div><div class="desc">Edits to a user or owner message update the mirrored message.</div></div>
-      <label class="checkbox"><input type="checkbox" id="sync_edits" name="sync_edits"></label>
+      <div class="row"><button class="btn btn-ghost btn-sm" type="button" data-reset="sync_edits">Reset to .env</button><label class="checkbox"><input type="checkbox" id="sync_edits" name="sync_edits"></label></div>
     </div>
     <div class="switch-row">
       <div><div class="title">Synchronize deletions</div><div class="desc">Deleting a message deletes its mirrored copy.</div></div>
-      <label class="checkbox"><input type="checkbox" id="sync_deletes" name="sync_deletes"></label>
+      <div class="row"><button class="btn btn-ghost btn-sm" type="button" data-reset="sync_deletes">Reset to .env</button><label class="checkbox"><input type="checkbox" id="sync_deletes" name="sync_deletes"></label></div>
     </div>
     <div class="switch-row">
       <div><div class="title">Send initial messages</div><div class="desc">Send the Message Templates sequence when a ticket is created.</div></div>
-      <label class="checkbox"><input type="checkbox" id="send_initial_messages" name="send_initial_messages"></label>
+      <div class="row"><button class="btn btn-ghost btn-sm" type="button" data-reset="send_initial_messages">Reset to .env</button><label class="checkbox"><input type="checkbox" id="send_initial_messages" name="send_initial_messages"></label></div>
     </div>
     <div class="switch-row">
       <div><div class="title">Use webhooks for author names</div><div class="desc">Show messages with the author display name through a channel webhook. When off (or when webhooks are not allowed), the bot posts an embed that shows the author name instead.</div></div>
-      <label class="checkbox"><input type="checkbox" id="use_webhooks" name="use_webhooks"></label>
+      <div class="row"><button class="btn btn-ghost btn-sm" type="button" data-reset="use_webhooks">Reset to .env</button><label class="checkbox"><input type="checkbox" id="use_webhooks" name="use_webhooks"></label></div>
     </div>
 
     <div class="form-grid" style="margin-top: 16px;">
       <div class="field">
         <label for="retry_max_attempts">Retry attempts per failed event (1-20)</label>
         <input id="retry_max_attempts" name="retry_max_attempts" type="number" min="1" max="20" required>
+        <button class="btn btn-ghost btn-sm" type="button" data-reset="retry_max_attempts">Reset to .env</button>
       </div>
       <div class="field">
         <label for="retry_base_delay">Retry base delay in seconds (backoff start)</label>
         <input id="retry_base_delay" name="retry_base_delay" type="number" min="0" max="3600" step="0.5" required>
+        <button class="btn btn-ghost btn-sm" type="button" data-reset="retry_base_delay">Reset to .env</button>
       </div>
       <div class="field">
         <label for="retry_max_delay">Retry maximum delay in seconds</label>
         <input id="retry_max_delay" name="retry_max_delay" type="number" min="0" max="86400" step="1" required>
+        <button class="btn btn-ghost btn-sm" type="button" data-reset="retry_max_delay">Reset to .env</button>
       </div>
       <div class="field">
         <label for="max_attachment_mb">Maximum attachment size per message in MB (1-100)</label>
         <input id="max_attachment_mb" name="max_attachment_mb" type="number" min="1" max="100" required>
+        <button class="btn btn-ghost btn-sm" type="button" data-reset="max_attachment_mb">Reset to .env</button>
       </div>
     </div>
     <div class="form-actions">

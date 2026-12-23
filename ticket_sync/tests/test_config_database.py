@@ -207,6 +207,56 @@ def test_template_crud_order_and_toggle(db):
     assert [t["position"] for t in db.list_templates()] == [1, 2]
 
 
+def test_log_levels_are_stored_and_filterable(db):
+    db.log_sync(M.EVENT_SYNC_FAILED, "failed sync", level="error")
+    db.log_sync(M.EVENT_TICKET_DETECTED, "ticket seen", level="info")
+    db.log_sync(M.EVENT_DUPLICATE_PREVENTED, "dup blocked", level="warning")
+    from ticket_sync.services.log_service import LogService
+    assert LogService.level_for(M.EVENT_SYNC_FAILED) == "error"
+    assert LogService.level_for(M.EVENT_DUPLICATE_PREVENTED) == "warning"
+    assert LogService.level_for(M.EVENT_TICKET_DETECTED) == "info"
+    assert len(db.list_sync_logs(level="warning")) == 1
+    assert len(db.list_sync_logs(level="info")) == 1
+    assert len(db.list_sync_logs(level="error")) == 1
+    # A raw database call without a level stores info.
+    db.log_sync(M.EVENT_SYNC_FAILED, "raw call")
+    assert len(db.list_sync_logs(level="info")) == 2
+    assert db.list_sync_logs(event_type=M.EVENT_DUPLICATE_PREVENTED, level="warning")[0]["message"] == "dup blocked"
+    assert M.EVENT_SYNC_FAILED == "sync_failed"
+
+
+def test_reset_setting_to_env_value(db, ticket_settings):
+    runtime = RuntimeSettings(db, ticket_settings)
+    runtime.update({"source_category_id": "7777", "sync_edits": False,
+                    "owner_display_name": "Someone Else", "retry_max_attempts": 9})
+    assert runtime.source_category_id == 7777
+    assert runtime.reset_to_env("source_category_id") == "1002"
+    assert runtime.source_category_id == 1002
+    assert runtime.reset_to_env("sync_edits") == "1"
+    assert runtime.sync_edits is True
+    assert runtime.reset_to_env("owner_display_name") == "Owner (Arnav)"
+    assert runtime.owner_display_name == "Owner (Arnav)"
+    assert runtime.reset_to_env("retry_max_attempts") == str(ticket_settings.retry_max_attempts)
+    with pytest.raises(SettingError):
+        runtime.reset_to_env("not_a_setting")
+
+
+def test_retry_all_failed_events_requeues_dead_and_pending(db):
+    mapping = db.create_channel_mapping(
+        source_guild_id=1001, source_channel_id=10, source_channel_name="w",
+        dest_guild_id=2001, dest_channel_id=20, dest_channel_name="w",
+    )
+    first = db.enqueue_event("message", {"a": 1}, channel_mapping_id=mapping["id"])
+    second = db.enqueue_event("message", {"a": 2}, channel_mapping_id=mapping["id"])
+    db.mark_event_dead(first, 3, "gave up")
+    db.mark_event_retry(second, 2, M.utc_after(3600), "later")
+    assert db.retry_all_failed_events() == 2
+    for event_id in (first, second):
+        event = db.get_event(event_id)
+        assert event["status"] == "pending" and event["attempts"] == 0 and event["last_error"] is None
+    assert len(db.due_events()) == 2
+
+
 def test_logs_errors_and_stats_survive_reopen(db, ticket_settings):
     log_id = db.log_sync(M.EVENT_DUPLICATE_PREVENTED, "blocked duplicate", detail={"id": 1})
     error_id = db.log_error("message_sync", "boom", "traceback text")

@@ -125,6 +125,34 @@ class RuntimeSettings:
     def use_webhooks(self) -> bool:
         return self.db.get_setting_bool("use_webhooks", True)
 
+    def env_values(self) -> dict[str, str]:
+        """The value each editable key gets from .env (the original TicketSettings defaults)."""
+        d = self.defaults
+        values = {
+            "source_guild_id": str(d.source_guild_id),
+            "source_category_id": str(d.source_category_id),
+            "dest_guild_id": str(d.dest_guild_id),
+            "dest_category_id": str(d.dest_category_id),
+            "owner_user_id": str(d.owner_user_id),
+            "owner_display_name": d.owner_display_name,
+            "default_ticket_name": d.default_ticket_name,
+            "max_attachment_mb": str(d.max_attachment_mb),
+            "retry_max_attempts": str(d.retry_max_attempts),
+            "retry_base_delay": str(d.retry_base_delay),
+            "retry_max_delay": str(d.retry_max_delay),
+        }
+        for key in _BOOLEAN:
+            values[key] = M.DEFAULT_BEHAVIOUR_SETTINGS.get(key, "1")
+        return values
+
+    def reset_to_env(self, key: str) -> str:
+        """Put one setting back to its .env value. Raises SettingError for unknown keys."""
+        if key not in EDITABLE_KEYS:
+            raise SettingError("Unknown setting key.")
+        value = self.env_values()[key]
+        self.db.set_settings({key: value})
+        return value
+
     def update(self, values: dict[str, Any]) -> dict[str, str]:
         """Validate and store the given keys. Raises SettingError on bad input."""
         clean: dict[str, str] = {}

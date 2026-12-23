@@ -111,6 +111,7 @@ class SyncService:
             identity.user_id if identity else None, identity.username if identity else None,
         )
         await self.check_guilds()
+        await self.startup_diagnostics()
         self.log.sync(
             M.EVENT_BOT_RECONNECTED,
             f"Bot connected as {identity.username if identity else 'unknown'} "
@@ -179,6 +180,79 @@ class SyncService:
                             "category_id": category_id, "category_name": category.name if category else None,
                             "connected": ok}
         return result
+
+    async def startup_diagnostics(self) -> None:
+        """Log one line per startup check: guild membership, category permissions, effective
+        IDs (database vs .env) and sync_enabled. Helps the owner see why nothing happens."""
+        if self.gateway is None:
+            return
+        log.info("Startup check: intents requested = guilds, guild_messages, message_content, members")
+        runtime = self.runtime
+        sides = (
+            ("source", runtime.source_guild_id, runtime.source_category_id,
+             (("view_channel", "View Channels"),)),
+            ("destination", runtime.dest_guild_id, runtime.dest_category_id, REQUIRED_PERMISSIONS),
+        )
+        for role, guild_id, category_id, required in sides:
+            guild = None
+            try:
+                guild = await self.gateway.get_guild(guild_id)
+            except Exception as exc:
+                log.error("Startup check: could not read %s server %s: %s", role, guild_id, exc)
+            if guild is None:
+                message = (f"Startup check: bot is NOT a member of the {role} server {guild_id} "
+                           f"(or the ID is wrong).")
+                log.warning(message)
+                self.log.error("guild_check", message)
+            else:
+                log.info("Startup check: bot is a member of %s server %s (%s)",
+                         role, guild.name, guild_id)
+            try:
+                checks = await self.gateway.permissions(guild_id, category_id)
+            except Exception as exc:
+                checks = []
+                log.error("Startup check: could not read %s category %s permissions: %s",
+                          role, category_id, exc)
+            by_name = {check.name: check for check in checks}
+            missing = [label for key, label in required if not (by_name.get(key) and by_name[key].ok)]
+            if not checks:
+                message = (f"Startup check: {role} category {category_id} permissions not verified "
+                           f"(category or server not reachable).")
+                log.warning(message)
+                self.log.error("guild_check", message)
+            elif missing:
+                message = (f"Startup check: {role} category {category_id} is missing permissions: "
+                           f"{', '.join(missing)}.")
+                log.warning(message)
+                self.log.error("permissions", message)
+            else:
+                labels = ", ".join(label for _, label in required)
+                log.info("Startup check: %s category %s permissions OK (%s)", role, category_id, labels)
+
+        env_map = {
+            "source_guild_id": self.settings.source_guild_id,
+            "source_category_id": self.settings.source_category_id,
+            "dest_guild_id": self.settings.dest_guild_id,
+            "dest_category_id": self.settings.dest_category_id,
+        }
+        for key, env_value in env_map.items():
+            db_value = getattr(runtime, key)
+            if db_value != env_value:
+                message = (f"Startup check: effective {key} differs from .env: database={db_value}, "
+                           f".env={env_value}. The database value is used; edit it in Server "
+                           f"Configuration or reset it to the .env value.")
+                log.warning(message)
+                self.log.error("config", message)
+            else:
+                log.info("Startup check: effective %s: database=%s .env=%s (match)",
+                         key, db_value, env_value)
+
+        if runtime.sync_enabled:
+            log.info("Startup check: sync_enabled is ON")
+        else:
+            message = "Startup check: sync_enabled is OFF. No ticket will be replicated until you turn it on in Advanced Settings."
+            log.warning(message)
+            self.log.error("config", message)
 
     # ------------------------------------------------------------------ event handlers
     async def handle_channel_created(self, channel: ChannelInfo) -> Optional[dict]:

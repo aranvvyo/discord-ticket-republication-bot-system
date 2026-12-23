@@ -41,24 +41,30 @@ def test_new_ticket_is_replicated_with_exact_name_and_welcome(db, gateway, servi
     assert len(_events(db, M.EVENT_TICKET_DETECTED)) == 1
     assert len(_events(db, M.EVENT_CHANNEL_REPLICATED)) == 1
 
-    # Destination gets the replicated embed with a generated graphic (cached PNG)
+    # Step order: initial messages first ("Hii" then "Hi"), then the ticket-created embed.
     dest_messages = gateway.messages_in(dest.channel_id)
-    assert dest_messages[0].embeds and dest_messages[0].embeds[0]["title"].startswith("Ticket replicated")
-    assert "attachment://" in dest_messages[0].embeds[0]["image"]["url"]
-    image_name, image_bytes = dest_messages[0].files[0]
+    assert [m.content for m in dest_messages[:2]] == ["Hii", "Hi"]
+    assert all(m.username == "TicketSyncBot" for m in dest_messages[:2])
+    embed_message = dest_messages[2]
+    assert embed_message.embeds and embed_message.embeds[0]["title"].startswith("Ticket replicated")
+    assert "attachment://" in embed_message.embeds[0]["image"]["url"]
+    image_name, image_bytes = embed_message.files[0]
     assert image_name.startswith("ticket-") and image_bytes[:8] == b"\x89PNG\r\n\x1a\n"
 
-    # Initial sequence: "Hii" then "Hi" as bot messages in source, mirrored into destination
+    # Source gets the same initial sequence as plain bot messages.
     source_texts = [m.content for m in gateway.messages_in(source.channel_id)]
     assert source_texts == ["Hii", "Hi"]
     assert all(m.username is None for m in gateway.messages_in(source.channel_id))  # plain bot messages
-    dest_texts = [m.content for m in dest_messages[1:]]
-    assert dest_texts == ["Hii", "Hi"]
-    assert all(m.username == "TicketSyncBot" for m in dest_messages[1:])
+
+    # Every step logs its own result.
+    setup_logs = [row["message"] for row in _events(db, M.EVENT_TICKET_SETUP)]
+    assert any(text.startswith("Step 1/3 initial messages") for text in setup_logs)
+    assert any(text.startswith("Step 2/3 ticket created embed") for text in setup_logs)
+    assert any(text.startswith("Step 3/3 keyword triggers") for text in setup_logs)
 
     # Every bot message has a local mapping record
     rows = db.list_message_mappings(channel_mapping_id=mapping["id"])
-    assert len(rows) == 3  # embed + 2 initial messages
+    assert len(rows) == 3  # 2 initial messages + embed
     assert {row["direction"] for row in rows} == {M.DIRECTION_LOCAL}
     assert db.get_setting("last_successful_sync_at") is not None
 
@@ -70,16 +76,76 @@ def test_channels_outside_source_category_are_ignored(db, gateway, service):
     inside = gateway.add_channel(1001, "w", 1002)
     outside = gateway.add_channel(1001, "general", 5555)
     other_guild = gateway.add_channel(2001, "other", 2002)
+    voice = gateway.add_channel(1001, "voice-room", 1002, channel_type="voice")
 
     async def scenario():
         assert await service.handle_channel_created(outside) is None
         assert await service.handle_channel_created(other_guild) is None
+        assert await service.handle_channel_created(voice) is None
 
     run(scenario())
     assert db.list_channel_mappings() == []
     assert gateway.channel_named(2001, "general") == []
     assert gateway.channel_named(1001, "other") == []  # channel created in destination is not replicated
     assert len(gateway.channel_named(2001, "other")) == 1
+
+    # Every skipped channel logs its reason, including both category IDs for a category mismatch.
+    skipped = [row["message"] for row in _events(db, M.EVENT_CHANNEL_SKIPPED)]
+    assert len(skipped) == 3
+    category_skip = next(text for text in skipped if "#general" in text)
+    assert "wrong category" in category_skip
+    assert "5555" in category_skip and "1002" in category_skip
+    assert any("#other" in text and "wrong guild" in text for text in skipped)
+    assert any("#voice-room" in text and "not a text channel" in text for text in skipped)
+    # The skip entries are warnings in the log level filter.
+    assert all(row["level"] == "warning" for row in _events(db, M.EVENT_CHANNEL_SKIPPED))
+
+
+def test_category_mismatch_is_skipped_and_logged(db, gateway, service):
+    wrong = gateway.add_channel(1001, "ticket-outside", 9999)
+    assert run(service.handle_channel_created(wrong)) is None
+    assert db.list_channel_mappings() == []
+    assert gateway.channel_named(2001, "ticket-outside") == []
+    logs = db.list_sync_logs(event_type=M.EVENT_CHANNEL_SKIPPED, level="warning")
+    assert len(logs) == 1
+    assert "wrong category" in logs[0]["message"]
+    assert "9999" in logs[0]["message"] and "1002" in logs[0]["message"]
+
+
+def test_sync_disabled_skip_is_logged(db, gateway, service):
+    service.runtime.update({"sync_enabled": False})
+    source = gateway.add_channel(1001, "w", 1002)
+    assert run(service.handle_channel_created(source)) is None
+    logs = _events(db, M.EVENT_CHANNEL_SKIPPED)
+    assert len(logs) == 1 and "sync_enabled is OFF" in logs[0]["message"]
+
+
+def test_welcome_step_failure_does_not_stop_next_steps_and_retry_creates_no_duplicate(db, gateway, service, monkeypatch):
+    source = gateway.add_channel(1001, "w", 1002)
+    original = service.trigger_engine.send_initial_messages
+    calls = {"made": False}
+
+    async def failing_initial(mapping):
+        calls["made"] = True
+        raise RuntimeError("Simulated initial message failure")
+
+    monkeypatch.setattr(service.trigger_engine, "send_initial_messages", failing_initial)
+    mapping = run(service.handle_channel_created(source))
+    assert calls["made"] is True
+    assert mapping is not None
+    # Step 1 failed and is logged, but step 2 (embed) and step 3 (triggers) still ran.
+    dest_messages = gateway.messages_in(mapping["dest_channel_id"])
+    assert any(m.embeds and m.embeds[0]["title"].startswith("Ticket replicated") for m in dest_messages)
+    assert len(_events(db, M.EVENT_SYNC_FAILED)) == 1
+    setup_logs = [row["message"] for row in _events(db, M.EVENT_TICKET_SETUP)]
+    assert any(text.startswith("Step 2/3") for text in setup_logs)
+    assert any(text.startswith("Step 3/3") for text in setup_logs)
+    # A retry of the same ticket never creates a second channel or a second mapping.
+    monkeypatch.setattr(service.trigger_engine, "send_initial_messages", original)
+    retried = run(service.channel_manager.replicate_source_channel(source))
+    assert retried["id"] == mapping["id"]
+    assert len(gateway.channel_named(2001, "w")) == 1
+    assert len(db.list_channel_mappings()) == 1
 
 
 def test_duplicate_channel_event_creates_no_duplicate(db, gateway, service):
