@@ -13,6 +13,7 @@ from ticket_sync.bot.owner_reply import OwnerReplyError
 from ticket_sync.database import models as M
 from ticket_sync.dashboard.auth import api_login_required
 from ticket_sync.services.settings_service import EDITABLE_KEYS, SettingError
+from ticket_sync.services.sync_service import TestTicketError
 
 bp = Blueprint("api", __name__, url_prefix="/api")
 
@@ -677,6 +678,21 @@ def settings_reset():
         },
     })
     return jsonify(payload)
+
+
+@bp.post("/test-ticket")
+@api_login_required
+def test_ticket():
+    svc = _svc()
+    body = _body()
+    name = str(body.get("name") or "").strip() or None if isinstance(body, dict) else None
+    try:
+        result = svc.call(svc.send_test_ticket(name), timeout=60.0)
+    except TestTicketError as exc:
+        return _error(str(exc))
+    except Exception as exc:
+        return _error(f"Test ticket failed: {exc}")
+    return jsonify(result)
 
 
 @bp.post("/retry-failed")

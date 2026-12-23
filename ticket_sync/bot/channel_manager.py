@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import traceback
 from typing import Optional
@@ -35,6 +36,8 @@ class ChannelManager:
         self.message_sync = message_sync
         self.trigger_engine = trigger_engine
         self.images = images
+        # Serializes replication per source channel (event + panel test action can race).
+        self._replicate_locks: dict[int, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------ events
     def _skip(self, channel: ChannelInfo, reason: str) -> None:
@@ -172,8 +175,23 @@ class ChannelManager:
         )
 
     # ------------------------------------------------------------------ replication
+    def _replicate_lock(self, source_channel_id: int) -> asyncio.Lock:
+        lock = self._replicate_locks.get(source_channel_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._replicate_locks[source_channel_id] = lock
+        return lock
+
     async def replicate_source_channel(self, channel: ChannelInfo, *, run_welcome: bool = True,
                                        enqueue_on_failure: bool = True) -> Optional[dict]:
+        # Only one replication per source channel at a time: the panel test action and the
+        # Discord create event may both arrive for the same new channel.
+        async with self._replicate_lock(channel.channel_id):
+            return await self._replicate_source_channel(channel, run_welcome=run_welcome,
+                                                        enqueue_on_failure=enqueue_on_failure)
+
+    async def _replicate_source_channel(self, channel: ChannelInfo, *, run_welcome: bool = True,
+                                        enqueue_on_failure: bool = True) -> Optional[dict]:
         existing = self.db.get_mapping_by_source(channel.channel_id)
         if existing is not None:
             self.log.sync(

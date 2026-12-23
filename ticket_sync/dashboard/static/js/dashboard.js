@@ -246,6 +246,23 @@
         : '<p class="empty">No open errors. Everything is running cleanly.</p>';
     }
     await load();
+    const testBtn = el('testTicketBtn');
+    if (testBtn) {
+      testBtn.addEventListener('click', async () => {
+        const label = testBtn.textContent;
+        testBtn.disabled = true;
+        testBtn.textContent = 'Testing…';
+        try {
+          const data = await api('/api/test-ticket', { method: 'POST', body: {} });
+          toast(data.message, 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+        testBtn.disabled = false;
+        testBtn.textContent = label;
+        load();
+      });
+    }
     setInterval(() => { if (!document.hidden) load(); }, 10000);
   }
 

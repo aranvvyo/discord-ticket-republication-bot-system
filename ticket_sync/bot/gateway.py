@@ -113,6 +113,10 @@ class Gateway(ABC):
                              channel_type: str = "text") -> ChannelInfo: ...
 
     @abstractmethod
+    async def create_source_channel(self, guild_id: int, category_id: int, name: str) -> ChannelInfo:
+        """Create a plain text channel in the source category (panel test ticket)."""
+
+    @abstractmethod
     async def delete_channel(self, guild_id: int, channel_id: int) -> bool: ...
 
     @abstractmethod

@@ -167,6 +167,21 @@ class DiscordGateway(Gateway):
             raise GatewayError(f"Discord rejected channel creation: {exc}") from None
         return channel_info_from_discord(channel)
 
+    async def create_source_channel(self, guild_id: int, category_id: int, name: str) -> ChannelInfo:
+        guild = await self._guild(guild_id)
+        category = await self._category(guild_id, category_id)
+        if category is None:
+            raise GatewayError(f"Source category {category_id} was not found in server {guild_id}.")
+        try:
+            channel = await guild.create_text_channel(
+                name=name[:100], category=category, reason="Ticket sync: panel test ticket",
+            )
+        except discord.Forbidden:
+            raise GatewayError("Missing permission: Manage Channels in the source category.") from None
+        except discord.HTTPException as exc:
+            raise GatewayError(f"Discord rejected test channel creation: {exc}") from None
+        return channel_info_from_discord(channel)
+
     async def delete_channel(self, guild_id: int, channel_id: int) -> bool:
         try:
             channel = await self._channel(guild_id, channel_id)

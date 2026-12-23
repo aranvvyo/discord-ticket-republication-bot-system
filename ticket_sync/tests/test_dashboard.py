@@ -489,6 +489,66 @@ def test_logs_level_filter_api(ticket_settings, service, db):
     assert client.get("/api/logs?level=loud").status_code == 400
 
 
+def test_send_test_ticket_creates_verifies_and_cleans_up(ticket_settings, service, gateway, db):
+    client = make_client(service, ticket_settings)
+    csrf = login(client)
+    headers = auth_headers(csrf)
+    assert b"Send test ticket" in client.get("/").data
+
+    response = client.post("/api/test-ticket", headers=headers, json={})
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["ok"] is True
+    assert data["name"].startswith("test-ticket-")
+    assert "rgb" not in data["name"]
+    # The source and destination channels are both deleted after verification.
+    assert data["source_channel_id"] not in gateway.channels
+    assert data["dest_channel_id"] not in gateway.channels
+    mapping = db.get_channel_mapping(data["mapping_id"])
+    assert mapping["status"] == M.MAPPING_DELETED_SOURCE
+    assert data["messages"] >= 3  # initial messages + ticket embed
+    assert data["cleaned_up"] is True
+    # The replication really ran and was verified; the rgb trigger did not fire.
+    assert db.list_sync_logs(event_type=M.EVENT_CHANNEL_REPLICATED)
+    assert any("verified" in row["message"]
+               for row in db.list_sync_logs(event_type=M.EVENT_TICKET_SETUP))
+    assert db.list_sync_logs(event_type=M.EVENT_TRIGGER_EXECUTED) == []
+    assert db.list_channel_mappings(status="active") == []
+
+
+def test_send_test_ticket_cleans_up_when_replication_fails(ticket_settings, service, gateway, db):
+    client = make_client(service, ticket_settings)
+    csrf = login(client)
+    headers = auth_headers(csrf)
+    before = set(gateway.channels)
+    gateway.fail_create_channels = True  # destination channel creation fails
+    response = client.post("/api/test-ticket", headers=headers, json={})
+    assert response.status_code == 400
+    assert "failed verification" in response.get_json()["error"]
+    # The source test channel was deleted and no test channel remains anywhere.
+    assert set(gateway.channels) == before
+    assert not [c for c in gateway.channels.values() if c.name.startswith("test-ticket-")]
+    assert db.list_channel_mappings() == []
+    assert db.list_sync_logs(event_type=M.EVENT_SYNC_FAILED)
+
+
+def test_send_test_ticket_rejects_bad_name_and_dashboard_only(ticket_settings, service, db):
+    dashboard_only = SyncService(db, ticket_settings, gateway=None)
+    client = make_client(dashboard_only, ticket_settings)
+    csrf = login(client)
+    headers = auth_headers(csrf)
+    response = client.post("/api/test-ticket", headers=headers, json={})
+    assert response.status_code == 400
+    assert "not running" in response.get_json()["error"].lower()
+
+    client2 = make_client(service, ticket_settings)
+    csrf2 = login(client2)
+    rgb = client2.post("/api/test-ticket", headers=auth_headers(csrf2), json={"name": "rgb-test"})
+    assert rgb.status_code == 400
+    assert "rgb" in rgb.get_json()["error"].lower()
+    assert client2.post("/api/test-ticket", json={}).status_code in (401, 403)
+
+
 def test_live_messages_api_and_sse_stream(ticket_settings, service, gateway):
     source, dest, mapping = replicate(service, gateway)
     run(service.handle_message(make_message(62001, source.channel_id, "live text", guild_id=1001)))

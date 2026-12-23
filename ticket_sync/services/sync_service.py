@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import traceback
 from typing import Any, Optional
 
@@ -26,6 +27,10 @@ from ticket_sync.services.retry_service import RetryService
 from ticket_sync.services.settings_service import RuntimeSettings
 
 log = logging.getLogger("ticket_sync.service")
+
+class TestTicketError(RuntimeError):
+    """The panel test ticket could not be created, verified or cleaned up."""
+
 
 REQUIRED_PERMISSIONS = (
     ("view_channel", "View Channels"),
@@ -309,6 +314,129 @@ class SyncService:
             dest_channel_id=mapping["dest_channel_id"],
         )
         return count
+
+    # ------------------------------------------------------------------ live test ticket
+    async def send_test_ticket(self, name: Optional[str] = None) -> dict[str, Any]:
+        """Create a test ticket in the source category, verify replication into the destination,
+        then delete both channels so the owner can test live sync in one click."""
+        if self.gateway is None:
+            raise TestTicketError(
+                "The bot is not running in this process. Start python run.py without --dashboard-only.")
+        if self.channel_manager is None or self.message_sync is None:
+            raise TestTicketError("The bot is not ready. Start python run.py so the bot can connect.")
+        if not self.runtime.sync_enabled:
+            raise TestTicketError("Synchronization is turned off in Advanced Settings.")
+        base = name or f"test-ticket-{secrets.token_hex(2)}"
+        ticket_name = "".join(ch for ch in str(base).strip().lower()
+                              if ch.isalnum() or ch in "-_")[:95] or f"test-ticket-{secrets.token_hex(2)}"
+        if "rgb" in ticket_name:
+            raise TestTicketError("Choose a test name without 'rgb' so the rgb trigger cannot fire.")
+
+        source_guild = self.runtime.source_guild_id
+        source_category = self.runtime.source_category_id
+        dest_guild = self.runtime.dest_guild_id
+        dest_category = self.runtime.dest_category_id
+        channel = None
+        mapping: Optional[dict] = None
+        cleaned = False
+        try:
+            try:
+                channel = await self.gateway.create_source_channel(
+                    source_guild, source_category, ticket_name)
+            except Exception as exc:
+                raise TestTicketError(f"Could not create the source test channel: {exc}") from exc
+            mapping = await self.channel_manager.replicate_source_channel(
+                channel, enqueue_on_failure=False)
+            dest_channel_id = mapping.get("dest_channel_id") if mapping else None
+            dest_ok = False
+            messages = 0
+            if mapping is not None and mapping["status"] == M.MAPPING_ACTIVE and dest_channel_id is not None:
+                dest_channel = await self.gateway.get_channel(dest_guild, dest_channel_id)
+                dest_ok = (dest_channel is not None and dest_channel.guild_id == dest_guild
+                           and dest_channel.category_id == dest_category)
+                messages = len(self.db.list_message_mappings(
+                    channel_mapping_id=mapping["id"], limit=100))
+            verified = mapping is not None and dest_ok
+            cleaned = await self._cleanup_test_ticket(source_guild, channel.channel_id, mapping)
+            if not verified:
+                reason = ("the destination channel was not created"
+                          if mapping is None or dest_channel_id is None
+                          else "the destination channel could not be verified")
+                ids = {"channel_mapping_id": mapping["id"] if mapping else None,
+                       "source_channel_id": channel.channel_id, "dest_channel_id": dest_channel_id}
+                self.log.error("test_ticket", f"Test ticket #{ticket_name} failed verification: {reason}",
+                               channel_mapping_id=ids["channel_mapping_id"])
+                self.log.sync(M.EVENT_SYNC_FAILED,
+                              f"Panel test ticket #{ticket_name} failed verification: {reason}", **ids)
+                suffix = "" if cleaned else " Cleanup may be incomplete; check the source category."
+                raise TestTicketError(f"Test ticket #{ticket_name} failed verification: {reason}.{suffix}")
+            self.log.sync(
+                M.EVENT_TICKET_SETUP,
+                f"Panel test ticket #{ticket_name} verified: destination channel {dest_channel_id}, "
+                f"{messages} synced message record(s); both channels deleted",
+                channel_mapping_id=mapping["id"], source_channel_id=channel.channel_id,
+                dest_channel_id=dest_channel_id,
+            )
+            return {
+                "ok": True, "name": ticket_name,
+                "source_channel_id": channel.channel_id, "dest_channel_id": dest_channel_id,
+                "mapping_id": mapping["id"], "messages": messages, "cleaned_up": cleaned,
+                "message": (f"Test ticket #{ticket_name} replicated to destination channel "
+                            f"{dest_channel_id} and both channels were deleted."),
+            }
+        except TestTicketError:
+            raise
+        except Exception as exc:
+            if channel is not None and not cleaned:
+                cleaned = await self._cleanup_test_ticket(source_guild, channel.channel_id, mapping)
+            self.log.error("test_ticket", f"Test ticket #{ticket_name} failed: {exc}",
+                           detail=traceback.format_exc(limit=4),
+                           channel_mapping_id=mapping["id"] if mapping else None)
+            suffix = "" if cleaned else " Cleanup may be incomplete; check the source category."
+            raise TestTicketError(f"Test ticket #{ticket_name} failed: {exc}.{suffix}") from exc
+
+    async def _cleanup_test_ticket(self, source_guild_id: int, source_channel_id: int,
+                                   mapping: Optional[dict]) -> bool:
+        """Delete the test channels. Mapping is closed first so delete events are ignored."""
+        ok = True
+        dest_guild_id = self.runtime.dest_guild_id
+        dest_channel_id = mapping.get("dest_channel_id") if mapping else None
+        mapping_id = mapping["id"] if mapping else None
+        if mapping is not None:
+            try:
+                self.db.set_mapping_status(mapping["id"], M.MAPPING_DELETED_SOURCE, error=None)
+                self.db.cancel_events_for_mapping(mapping["id"])
+            except Exception as exc:
+                log.debug("Could not close test ticket mapping before cleanup: %s", exc)
+        if dest_channel_id is not None:
+            try:
+                await self.gateway.delete_channel(dest_guild_id, dest_channel_id)
+            except Exception as exc:
+                ok = False
+                self.log.error("test_ticket",
+                               f"Could not delete destination test channel {dest_channel_id}: {exc}",
+                               channel_mapping_id=mapping_id)
+        try:
+            await self.gateway.delete_channel(source_guild_id, source_channel_id)
+        except Exception as exc:
+            ok = False
+            self.log.error("test_ticket",
+                           f"Could not delete source test channel {source_channel_id}: {exc}",
+                           channel_mapping_id=mapping_id)
+        if mapping is not None:
+            label = mapping.get("source_channel_name") or "test-ticket"
+            text = (f"Test ticket #{label} cleaned up: source channel {source_channel_id} and "
+                    f"destination channel {dest_channel_id} deleted") if ok else (
+                    f"Test ticket #{label} cleanup incomplete (source {source_channel_id}, "
+                    f"destination {dest_channel_id})")
+            try:
+                self.log.sync(M.EVENT_CHANNEL_DELETED, text, channel_mapping_id=mapping_id,
+                              source_channel_id=source_channel_id, dest_channel_id=dest_channel_id)
+            except Exception:
+                log.debug("Could not write test ticket cleanup log", exc_info=True)
+        else:
+            log.info("Test ticket source channel %s deleted", source_channel_id)
+        return ok
 
     # ------------------------------------------------------------------ owner reply
     async def panel_owner_reply(self, mapping_id: int, content: str,

@@ -57,6 +57,7 @@ class FakeGateway(Gateway):
         self.fail_edit_channels: set[int] = set()
         self.fail_delete_channels: set[int] = set()
         self.fail_create_channels: bool = False
+        self.fail_source_create: bool = False
         self.fail_permissions: bool = False
         self.fail_webhook_channels: set[int] = set()
         self.fail_guilds: set[int] = set()
@@ -132,6 +133,16 @@ class FakeGateway(Gateway):
             raise GatewayError("Destination category not found")
         return self.add_channel(guild_id, name, category_id, channel_type,
                                 topic=f"Ticket sync mirror {marker}")
+
+    async def create_source_channel(self, guild_id: int, category_id: int, name: str) -> ChannelInfo:
+        if self.fail_source_create:
+            raise GatewayError("Simulated: Missing permission: Manage Channels in the source category.")
+        if guild_id not in self.guilds:
+            raise GatewayError("Server not found")
+        category = self.channels.get(category_id)
+        if category is None or category.guild_id != guild_id or category.channel_type != "category":
+            raise GatewayError("Source category not found")
+        return self.add_channel(guild_id, name, category_id, "text")
 
     async def delete_channel(self, guild_id: int, channel_id: int) -> bool:
         channel = self.channels.get(channel_id)
