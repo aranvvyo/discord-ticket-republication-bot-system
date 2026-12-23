@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import math
 from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 
 import aiohttp
 import discord
@@ -24,6 +26,20 @@ PERMISSION_KEYS = (
     "view_channel", "send_messages", "manage_channels", "manage_messages",
     "read_message_history", "manage_webhooks", "manage_threads", "embed_links", "attach_files",
 )
+
+# Attachment downloads may only touch Discord's own CDN hosts (SSRF guard).
+ALLOWED_ATTACHMENT_HOSTS = frozenset((
+    "cdn.discordapp.com", "media.discordapp.net",
+    "images-ext-1.discordapp.net", "images-ext-2.discordapp.net",
+))
+
+
+def is_allowed_attachment_url(url: str) -> bool:
+    try:
+        parsed = urlparse(str(url or ""))
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and (parsed.hostname or "").lower() in ALLOWED_ATTACHMENT_HOSTS
 
 
 def _channel_type_of(channel: Any) -> str:
@@ -233,7 +249,7 @@ class DiscordGateway(Gateway):
         except discord.HTTPException as exc:
             raise GatewayError(f"Discord rejected the permission update: {exc}") from None
         if skipped:
-            log.info("Permission copy skipped %s overwrite(s) that do not exist in the destination server", skipped)
+            log.warning("Permission copy skipped %s overwrite(s) that do not exist in the destination server", skipped)
         return True
 
     async def create_thread(self, guild_id: int, parent_channel_id: int, name: str,
@@ -289,16 +305,10 @@ class DiscordGateway(Gateway):
             cached = self._webhooks.get(channel.id)
             if cached is not None and getattr(cached, "token", None):
                 return cached
-            try:
-                hooks = await channel.webhooks()
-            except discord.Forbidden:
-                raise GatewayError("Missing permission: Manage Webhooks in the ticket channel.") from None
-            except discord.HTTPException as exc:
-                raise GatewayError(f"Discord error while listing webhooks: {exc}") from None
-            for hook in hooks:
-                if hook.name == WEBHOOK_NAME and hook.token and hook.channel_id == channel.id:
-                    self._webhooks[channel.id] = hook
-                    return hook
+            hook = await self._search_webhook(channel)
+            if hook is not None:
+                self._webhooks[channel.id] = hook
+                return hook
             try:
                 hook = await channel.create_webhook(name=WEBHOOK_NAME, reason="Ticket sync mirror")
             except discord.Forbidden:
@@ -306,6 +316,35 @@ class DiscordGateway(Gateway):
             except discord.HTTPException as exc:
                 raise GatewayError(f"Discord rejected webhook creation: {exc}") from None
             self._webhooks[channel.id] = hook
+            return hook
+
+    async def _search_webhook(self, channel: Any) -> Optional[discord.Webhook]:
+        try:
+            hooks = await channel.webhooks()
+        except discord.Forbidden:
+            raise GatewayError("Missing permission: Manage Webhooks in the ticket channel.") from None
+        except discord.HTTPException as exc:
+            raise GatewayError(f"Discord error while listing webhooks: {exc}") from None
+        for hook in hooks:
+            if hook.name == WEBHOOK_NAME and hook.token and hook.channel_id == channel.id:
+                return hook
+        return None
+
+    async def _find_existing_webhook(self, channel: Any) -> Optional[discord.Webhook]:
+        """Find the mirror webhook even after a restart emptied the in-memory cache."""
+        cached = self._webhooks.get(channel.id)
+        if cached is not None and getattr(cached, "token", None):
+            return cached
+        async with self._webhook_lock:
+            cached = self._webhooks.get(channel.id)
+            if cached is not None and getattr(cached, "token", None):
+                return cached
+            try:
+                hook = await self._search_webhook(channel)
+            except GatewayError:
+                return None
+            if hook is not None:
+                self._webhooks[channel.id] = hook
             return hook
 
     # ------------------------------------------------------------------ messages
@@ -353,7 +392,7 @@ class DiscordGateway(Gateway):
                            content: str, embeds: Optional[list[dict]] = None) -> bool:
         channel = await self._channel(guild_id, channel_id)
         embed_objs = self._embeds(embeds)
-        webhook = self._webhooks.get(channel.id)
+        webhook = await self._find_existing_webhook(channel)
         if webhook is not None and getattr(webhook, "token", None):
             try:
                 await webhook.edit_message(message_id, content=content if content else None,
@@ -388,7 +427,7 @@ class DiscordGateway(Gateway):
             pass
         except discord.HTTPException as exc:
             log.warning("Partial delete failed for message %s: %s", message_id, exc)
-        webhook = self._webhooks.get(channel.id)
+        webhook = await self._find_existing_webhook(channel)
         if webhook is not None and getattr(webhook, "token", None):
             try:
                 await webhook.delete_message(message_id)
@@ -409,10 +448,15 @@ class DiscordGateway(Gateway):
         return await message_info_from_discord(message, download=False)
 
     async def download_attachment(self, url: str, max_bytes: int) -> Optional[bytes]:
+        if not is_allowed_attachment_url(url):
+            log.warning("Refused attachment download from a non-Discord URL: %s", urlparse(str(url or "")).hostname)
+            return None
         try:
             if self._session is None or self._session.closed:
                 self._session = aiohttp.ClientSession()
-            async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as response:
+            async with self._session.get(
+                url, timeout=aiohttp.ClientTimeout(total=30), allow_redirects=False,
+            ) as response:
                 if response.status != 200:
                     return None
                 if response.content_length and response.content_length > max_bytes:
@@ -448,17 +492,52 @@ class DiscordGateway(Gateway):
             where = "Category not found; checked on the server"
         return [PermissionCheck(key, bool(getattr(perms, key, False)), where) for key in PERMISSION_KEYS]
 
+    async def connection_status(self) -> dict[str, Any]:
+        client = self.client
+        ws = getattr(client, "ws", None)
+        try:
+            closed = bool(client.is_closed())
+        except Exception:
+            closed = True
+        latency = getattr(client, "latency", float("nan")) if ws is not None else float("nan")
+        latency_ms: Optional[int] = None
+        if isinstance(latency, (int, float)) and math.isfinite(latency) and latency >= 0:
+            latency_ms = round(float(latency) * 1000)
+        if closed or ws is None:
+            heartbeat = "disconnected"
+        elif latency_ms is None:
+            heartbeat = "waiting"
+        elif latency_ms > 15000:
+            heartbeat = "late"
+        else:
+            heartbeat = "ok"
+        intents = getattr(client, "intents", None)
+        return {
+            "connected": not closed and ws is not None,
+            "heartbeat_status": heartbeat,
+            "latency_ms": latency_ms,
+            "last_event_type": getattr(client, "gateway_event_type", None),
+            "last_event_at": getattr(client, "gateway_event_at", None),
+            "intents": {
+                "guilds": bool(getattr(intents, "guilds", False)),
+                "guild_messages": bool(getattr(intents, "guild_messages", False)),
+                "message_content": bool(getattr(intents, "message_content", False)),
+                "members": bool(getattr(intents, "members", False)),
+            },
+        }
+
     async def close(self) -> None:
         if self._session is not None and not self._session.closed:
             await self._session.close()
 
 
-async def message_info_from_discord(message: discord.Message, *, download: bool = False) -> MessageInfo:
+async def message_info_from_discord(message: discord.Message, *, download: bool = False,
+                                     max_bytes: int = 8 * 1024 * 1024) -> MessageInfo:
     author = message.author
     attachments: list[AttachmentInfo] = []
     for attachment in message.attachments:
         data: Optional[bytes] = None
-        if download and (attachment.size or 0) <= 8 * 1024 * 1024:
+        if download and (attachment.size or 0) <= max_bytes and is_allowed_attachment_url(attachment.url):
             try:
                 data = await attachment.read()
             except Exception:

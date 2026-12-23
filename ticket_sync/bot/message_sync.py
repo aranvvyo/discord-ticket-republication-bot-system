@@ -24,10 +24,14 @@ from ticket_sync.database import models as M
 from ticket_sync.services.log_service import LogService
 from ticket_sync.services.settings_service import RuntimeSettings
 
-from .gateway import AttachmentInfo, Gateway, GatewayError, MessageInfo
+from .gateway import AttachmentInfo, Gateway, MessageInfo
 
 MAX_CONTENT = 2000
 _BOT_FALLBACK = "Ticket Sync"
+EMBED_KEYS = frozenset((
+    "title", "description", "url", "color", "timestamp", "fields", "footer",
+    "image", "thumbnail", "author",
+))
 
 
 class MessageSyncError(RuntimeError):
@@ -314,7 +318,10 @@ class MessageSync:
         if links:
             content = (content + "\n" + "\n".join(links)).strip()
 
-        embeds = [dict(embed) for embed in message.embeds][:10]
+        embeds = []
+        for raw in message.embeds[:10]:
+            if isinstance(raw, dict):
+                embeds.append({key: value for key, value in raw.items() if key in EMBED_KEYS})
         if len(content) > MAX_CONTENT:
             content = content[: MAX_CONTENT - 1] + "…"
         return content, embeds, files
@@ -515,6 +522,10 @@ class MessageSync:
             mapping = self.db.get_channel_mapping(int(payload["mapping_id"]))
             if mapping is None or mapping["status"] != M.MAPPING_ACTIVE:
                 raise MessageSyncError("Ticket mapping is no longer active.")
+            if message.is_bot or message.is_webhook:
+                # Loop guard: bot and webhook messages are never mirrored, even from the queue.
+                self._duplicate(mapping, f"retry skipped: message {message.message_id} is from a bot or webhook")
+                return
             direction = payload.get("direction") or M.DIRECTION_SOURCE_TO_DEST
             # Duplicate guard: another attempt may have succeeded in the meantime.
             if direction == M.DIRECTION_SOURCE_TO_DEST:

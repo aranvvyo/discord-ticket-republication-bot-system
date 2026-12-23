@@ -13,6 +13,7 @@ NAV = (
     ("servers", "Server Configuration", "/servers", "servers"),
     ("tickets", "Ticket Management", "/tickets", "tickets"),
     ("live", "Live Messages", "/live", "live"),
+    ("monitor", "Real-Time Monitor", "/monitor", "monitor"),
     ("triggers", "Trigger Management", "/triggers", "triggers"),
     ("templates", "Message Templates", "/templates", "templates"),
     ("logs", "Synchronization Logs", "/logs", "logs"),
@@ -41,7 +42,6 @@ def login_post():
     password = request.form.get("password") or ""
     ok, message = auth.attempt_login(password, current_app.ticket_settings.dashboard_password)
     if ok:
-        settings = current_app.ticket_settings
         runtime = current_app.service.runtime
         auth.login_session(runtime.owner_user_id, runtime.owner_display_name)
         session["owner_name"] = runtime.owner_display_name
@@ -56,7 +56,7 @@ def login_post():
 @bp.get("/logout")
 @bp.post("/logout")
 def logout():
-    session.clear()
+    auth.logout_session()
     return redirect(url_for("pages.login"))
 
 
@@ -88,6 +88,12 @@ def tickets():
 @auth.login_required
 def live():
     return _render("live", "Live Messages", "Real-time view of synchronized messages")
+
+
+@bp.get("/monitor")
+@auth.login_required
+def monitor():
+    return _render("monitor", "Real-Time Monitor", "Live connection status and event console")
 
 
 @bp.get("/triggers")

@@ -6,8 +6,10 @@ Handlers hand long work to background tasks so the gateway stays responsive.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
-from typing import Any, Optional
+from typing import Any
 
 import discord
 
@@ -32,6 +34,13 @@ def build_intents() -> discord.Intents:
 def _is_mapped_channel(service: SyncService, channel_id: int) -> bool:
     return (service.db.get_mapping_by_source(channel_id) is not None
             or service.db.get_mapping_by_dest(channel_id) is not None)
+
+
+def _edit_key(message_id: int, content: str, embeds: list[dict[str, Any]]) -> str:
+    """Dedupe key so on_message_edit and on_raw_message_edit sync one edit only."""
+    raw = json.dumps(embeds or [], sort_keys=True, default=str, ensure_ascii=False)
+    digest = hashlib.sha1(f"{message_id}:{content}:{raw}".encode("utf-8", "replace")).hexdigest()
+    return f"edit:{digest}"
 
 
 async def on_ready(bot: discord.Client, service: SyncService, gateway: DiscordGateway) -> None:
@@ -97,10 +106,64 @@ async def on_message(bot: discord.Client, service: SyncService, gateway: Discord
         return
     if service.message_sync is None:
         return
+    mapped = _is_mapped_channel(service, message.channel.id)
+    channel_info = None
+    if not mapped:
+        # A message can arrive before the channel-create handler saved the mapping.
+        # Replicate the source ticker first, then sync this message instead of dropping it.
+        if service.channel_manager is None or message.channel.guild is None:
+            return
+        channel_info = channel_info_from_discord(message.channel)
+        if (channel_info.guild_id != service.runtime.source_guild_id
+                or channel_info.category_id != service.runtime.source_category_id
+                or (not channel_info.is_thread and channel_info.channel_type != "text")):
+            return
+    info = await message_info_from_discord(
+        message, download=True, max_bytes=service.runtime.max_attachment_bytes)
+    service.note_received_message(info)
+    if mapped:
+        service.spawn(service.handle_message(info), "message")
+        return
+
+    async def replicate_then_sync() -> None:
+        await service.handle_channel_created(channel_info)
+        await service.handle_message(info)
+
+    service.spawn(replicate_then_sync(), "message_replicate")
+
+
+async def on_message_edit(bot: discord.Client, service: SyncService, gateway: DiscordGateway,
+                          before: discord.Message, after: discord.Message) -> None:
+    if after.guild is None or getattr(after.author, "bot", False) or getattr(after, "webhook_id", None):
+        return
+    if service.message_sync is None or not _is_mapped_channel(service, after.channel.id):
+        return
+    if not service.message_sync.has_counterpart(after.id):
+        return
+    info = await message_info_from_discord(after, download=False)
+    if not service.claim_event(_edit_key(after.id, info.content, info.embeds)):
+        return
+    service.spawn(
+        service.handle_message_edit(after.guild.id, after.channel.id, after.id,
+                                    info.content, info.embeds),
+        "message_edit",
+    )
+
+
+async def on_message_delete(bot: discord.Client, service: SyncService, gateway: DiscordGateway,
+                            message: discord.Message) -> None:
+    if message.guild is None or service.message_sync is None:
+        return
     if not _is_mapped_channel(service, message.channel.id):
         return
-    info = await message_info_from_discord(message, download=True)
-    service.spawn(service.handle_message(info), "message")
+    if not service.message_sync.has_counterpart(message.id):
+        return
+    if not service.claim_event(f"delete:{message.id}"):
+        return
+    service.spawn(
+        service.handle_message_delete(message.guild.id, message.channel.id, message.id),
+        "message_delete",
+    )
 
 
 async def on_raw_message_edit(bot: discord.Client, service: SyncService, gateway: DiscordGateway,
@@ -113,6 +176,8 @@ async def on_raw_message_edit(bot: discord.Client, service: SyncService, gateway
         return
     info = await gateway.get_message(payload.guild_id, payload.channel_id, payload.message_id)
     if info is None or info.is_bot or info.is_webhook:
+        return
+    if not service.claim_event(_edit_key(payload.message_id, info.content, info.embeds)):
         return
     service.spawn(
         service.handle_message_edit(payload.guild_id, payload.channel_id, payload.message_id,
@@ -129,6 +194,8 @@ async def on_raw_message_delete(bot: discord.Client, service: SyncService, gatew
         return
     if not service.message_sync.has_counterpart(payload.message_id):
         return
+    if not service.claim_event(f"delete:{payload.message_id}"):
+        return
     service.spawn(
         service.handle_message_delete(payload.guild_id, payload.channel_id, payload.message_id),
         "message_delete",
@@ -143,11 +210,14 @@ async def on_raw_bulk_message_delete(bot: discord.Client, service: SyncService,
     if not _is_mapped_channel(service, payload.channel_id):
         return
     for message_id in payload.message_ids:
-        if service.message_sync.has_counterpart(message_id):
-            service.spawn(
-                service.handle_message_delete(payload.guild_id, payload.channel_id, message_id),
-                "message_delete",
-            )
+        if not service.message_sync.has_counterpart(message_id):
+            continue
+        if not service.claim_event(f"delete:{message_id}"):
+            continue
+        service.spawn(
+            service.handle_message_delete(payload.guild_id, payload.channel_id, message_id),
+            "message_delete",
+        )
 
 
 def on_disconnect(bot: discord.Client, service: SyncService, gateway: DiscordGateway) -> None:

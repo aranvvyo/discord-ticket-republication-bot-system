@@ -77,6 +77,17 @@ class RetryService:
             event_type = event["event_type"]
             attempts = int(event["attempts"] or 0)
             max_attempts = max(1, int(event["max_attempts"] or self.runtime.retry_max_attempts))
+            if event.get("channel_mapping_id") is not None:
+                mapping = self.db.get_channel_mapping(int(event["channel_mapping_id"]))
+                if mapping is None or mapping["status"] not in M.MAPPING_LIVE_STATUSES:
+                    self.db.mark_event_done(event_id)
+                    self.log.sync(
+                        M.EVENT_RETRY_EXECUTED,
+                        f"Retry event '{event_type}' closed: the ticket mapping is no longer active",
+                        channel_mapping_id=event.get("channel_mapping_id"),
+                    )
+                    processed += 1
+                    continue
             try:
                 await self.handler(event_type, event["payload"])
             except asyncio.CancelledError:

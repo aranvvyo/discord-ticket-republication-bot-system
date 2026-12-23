@@ -6,6 +6,7 @@ environment / ``.env`` and stored in SQLite on first start.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 import discord
 from discord.ext import commands
@@ -28,6 +29,8 @@ class TicketSyncBot(commands.Bot):
         self.ticket_settings = settings
         self.service: SyncService | None = None
         self.gateway: DiscordGateway | None = None
+        self.gateway_event_type: str | None = None
+        self.gateway_event_at: str | None = None
 
     def attach(self, service: SyncService, gateway: DiscordGateway) -> None:
         self.service = service
@@ -69,9 +72,24 @@ class TicketSyncBot(commands.Bot):
         if self._ready():
             events.on_thread_delete(self, self.service, self.gateway, thread)
 
+    def on_socket_event_type(self, event: str) -> None:
+        """Record the last gateway event for the Real-Time Monitor."""
+        self.gateway_event_type = event
+        self.gateway_event_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if self._ready():
+            self.service.note_gateway_event(event, self.gateway_event_at)
+
     async def on_message(self, message: discord.Message) -> None:
         if self._ready():
             await events.on_message(self, self.service, self.gateway, message)
+
+    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
+        if self._ready():
+            await events.on_message_edit(self, self.service, self.gateway, before, after)
+
+    async def on_message_delete(self, message: discord.Message) -> None:
+        if self._ready():
+            await events.on_message_delete(self, self.service, self.gateway, message)
 
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
         if self._ready():

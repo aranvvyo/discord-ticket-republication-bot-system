@@ -4,13 +4,18 @@ from __future__ import annotations
 import json
 import queue
 import re
+import time
 from collections import Counter
 from typing import Any, Optional
 
-from flask import Blueprint, Response, current_app, jsonify, request, send_from_directory, session, stream_with_context
+from flask import (
+    Blueprint, Response, current_app, jsonify, request, send_from_directory, session, stream_with_context,
+)
 
 from ticket_sync.bot.owner_reply import OwnerReplyError
+from ticket_sync.bot.trigger_engine import regex_is_safe
 from ticket_sync.database import models as M
+from ticket_sync.dashboard import auth
 from ticket_sync.dashboard.auth import api_login_required
 from ticket_sync.services.settings_service import EDITABLE_KEYS, SettingError
 from ticket_sync.services.sync_service import TestTicketError
@@ -20,6 +25,17 @@ bp = Blueprint("api", __name__, url_prefix="/api")
 MAX_TEXT = 2000
 _BOOL_KEYS = {"sync_enabled", "mirror_deletions", "sync_edits", "sync_deletes",
               "send_initial_messages", "use_webhooks"}
+_SERVER_KEYS = ("source_guild_id", "source_category_id", "dest_guild_id", "dest_category_id",
+                "owner_user_id", "owner_display_name", "default_ticket_name")
+_TRIGGER_KEYS = ("name", "keyword", "match_mode", "case_sensitive", "responses", "delay_seconds",
+                 "priority", "execution_limit", "target", "enabled")
+_TEMPLATE_KEYS = ("content", "delay_seconds", "enabled")
+_IMAGE_NAME_RE = re.compile(r"^(status|ticket|sync|error|stats)-[0-9a-f]{20}\.png$")
+SSE_MAX_SECONDS = 3600
+
+
+def _unknown_keys(body: dict[str, Any], allowed: tuple[str, ...] | set[str]) -> list[str]:
+    return sorted(key for key in body if key not in allowed)
 
 
 def _svc():
@@ -77,9 +93,26 @@ def _settings_payload(svc) -> dict[str, Any]:
     }
 
 
+def _env_comparison(svc) -> tuple[dict[str, str], list[str]]:
+    """Effective database values next to the .env values, plus the keys that differ."""
+    env_values = svc.runtime.env_values()
+    current = _settings_payload(svc)
+    mismatches = []
+    for key in EDITABLE_KEYS:
+        db_value = current.get(key)
+        if isinstance(db_value, bool):
+            db_text = "1" if db_value else "0"
+        else:
+            db_text = str(db_value)
+        if db_text != str(env_values.get(key, "")):
+            mismatches.append(key)
+    return env_values, mismatches
+
+
 def _servers_payload(svc) -> dict[str, Any]:
     configs = svc.db.get_guild_configs()
     payload = _settings_payload(svc)
+    env_values, mismatches = _env_comparison(svc)
     return {
         "source_guild_id": payload["source_guild_id"],
         "source_category_id": payload["source_category_id"],
@@ -90,6 +123,8 @@ def _servers_payload(svc) -> dict[str, Any]:
         "default_ticket_name": payload["default_ticket_name"],
         "source": configs.get("source"),
         "destination": configs.get("destination"),
+        "env": env_values,
+        "mismatches": mismatches,
     }
 
 
@@ -148,6 +183,13 @@ def auth_status():
     return jsonify(svc.call(svc.auth_status()))
 
 
+@bp.get("/monitor")
+@api_login_required
+def monitor():
+    svc = _svc()
+    return jsonify(svc.call(svc.monitor_status()))
+
+
 @bp.post("/auth/recheck")
 @api_login_required
 def auth_recheck():
@@ -169,10 +211,11 @@ def servers_get():
 def servers_update():
     svc = _svc()
     body = _body()
-    allowed = ("source_guild_id", "source_category_id", "dest_guild_id", "dest_category_id",
-               "owner_user_id", "owner_display_name", "default_ticket_name")
+    unknown = _unknown_keys(body, _SERVER_KEYS)
+    if unknown:
+        return _error(f"Unknown field(s): {', '.join(unknown)}")
     try:
-        svc.runtime.update({key: body[key] for key in allowed if key in body})
+        svc.runtime.update({key: body[key] for key in _SERVER_KEYS if key in body})
     except SettingError as exc:
         return _error(str(exc))
     if svc.gateway is not None:
@@ -320,9 +363,10 @@ def live_stream():
 
     def generate():
         subscriber = svc.bus.subscribe()
+        deadline = time.time() + SSE_MAX_SECONDS
         try:
             yield "event: ready\ndata: {\"ok\": true}\n\n"
-            while True:
+            while time.time() < deadline and auth.is_authenticated():
                 try:
                     event = subscriber.get(timeout=15)
                 except queue.Empty:
@@ -342,8 +386,33 @@ def live_stream():
 
 
 # ------------------------------------------------------------------ triggers
+def _check_trigger_consistency(effective: dict[str, Any]) -> Optional[str]:
+    """Checks that span several fields: regex safety and the total delay cap."""
+    mode = str(effective.get("match_mode") or "partial")
+    keyword = str(effective.get("keyword") or "")
+    if mode == "regex" and keyword:
+        ok, reason = regex_is_safe(keyword)
+        if not ok:
+            return reason
+    responses = effective.get("responses") or []
+    if isinstance(responses, str):
+        responses = [item for item in responses.splitlines() if item.strip()]
+    try:
+        delay = max(0.0, float(effective.get("delay_seconds") or 0))
+    except (TypeError, ValueError):
+        delay = 0.0
+    total = delay * max(0, len(responses) - 1)
+    if total > M.MAX_TRIGGER_TOTAL_DELAY:
+        return (f"Total trigger delay ({total:.1f}s) exceeds the maximum of "
+                f"{M.MAX_TRIGGER_TOTAL_DELAY:.0f} seconds.")
+    return None
+
+
 def _validate_trigger(body: dict[str, Any], *, partial: bool = False) -> tuple[dict[str, Any], Optional[str]]:
     data: dict[str, Any] = {}
+    unknown = _unknown_keys(body, _TRIGGER_KEYS)
+    if unknown:
+        return {}, f"Unknown field(s): {', '.join(unknown)}"
     if not partial or "name" in body:
         name = str(body.get("name") or "").strip()
         if not name or len(name) > 80:
@@ -362,10 +431,9 @@ def _validate_trigger(body: dict[str, Any], *, partial: bool = False) -> tuple[d
     mode = data.get("match_mode", body.get("match_mode"))
     keyword = data.get("keyword", body.get("keyword"))
     if mode == "regex" and keyword:
-        try:
-            re.compile(str(keyword))
-        except re.error as exc:
-            return {}, f"Invalid regular expression: {exc}"
+        ok, reason = regex_is_safe(str(keyword))
+        if not ok:
+            return {}, reason
     if not partial or "responses" in body:
         raw = body.get("responses")
         if isinstance(raw, str):
@@ -439,6 +507,9 @@ def trigger_create():
     data, problem = _validate_trigger(_body())
     if problem:
         return _error(problem)
+    problem = _check_trigger_consistency(data)
+    if problem:
+        return _error(problem)
     trigger = db.create_trigger(created_by=svc.runtime.owner_user_id, **data)
     return jsonify({"trigger": trigger}), 201
 
@@ -449,9 +520,13 @@ def trigger_update(trigger_id: int):
     if not _owner_session():
         return _owner_only_error()
     db = _svc().db
-    if db.get_trigger(trigger_id) is None:
+    existing = db.get_trigger(trigger_id)
+    if existing is None:
         return _error("Trigger not found.", 404)
     data, problem = _validate_trigger(_body(), partial=True)
+    if problem:
+        return _error(problem)
+    problem = _check_trigger_consistency({**existing, **data})
     if problem:
         return _error(problem)
     trigger = db.update_trigger(trigger_id, **data)
@@ -478,7 +553,11 @@ def trigger_toggle(trigger_id: int):
     trigger = db.get_trigger(trigger_id)
     if trigger is None:
         return _error("Trigger not found.", 404)
-    enabled = M.as_bool(_body().get("enabled", not trigger["enabled"]))
+    body = _body()
+    unknown = _unknown_keys(body, ("enabled",))
+    if unknown:
+        return _error(f"Unknown field(s): {', '.join(unknown)}")
+    enabled = M.as_bool(body.get("enabled", not trigger["enabled"]))
     return jsonify({"trigger": db.update_trigger(trigger_id, enabled=enabled)})
 
 
@@ -491,6 +570,9 @@ def templates_list():
 
 
 def _validate_template(body: dict[str, Any], *, partial: bool = False) -> tuple[dict[str, Any], Optional[str]]:
+    unknown = _unknown_keys(body, _TEMPLATE_KEYS)
+    if unknown:
+        return {}, f"Unknown field(s): {', '.join(unknown)}"
     data: dict[str, Any] = {}
     if not partial or "content" in body:
         content = str(body.get("content") or "").strip()
@@ -625,8 +707,11 @@ def errors_resolve_all():
 def settings_get():
     svc = _svc()
     settings = _settings()
+    env_values, mismatches = _env_comparison(svc)
     return jsonify({
         "settings": _settings_payload(svc),
+        "env_values": env_values,
+        "mismatches": mismatches,
         "environment": {
             "bot_token_configured": bool(settings.bot_token),
             "dashboard_password_configured": bool(settings.dashboard_password),
@@ -643,6 +728,9 @@ def settings_get():
 def settings_update():
     svc = _svc()
     body = _body()
+    unknown = _unknown_keys(body, EDITABLE_KEYS)
+    if unknown:
+        return _error(f"Unknown field(s): {', '.join(unknown)}")
     values = {key: body[key] for key in EDITABLE_KEYS if key in body}
     try:
         svc.runtime.update(values)
@@ -711,4 +799,7 @@ def retry_failed():
 @bp.get("/images/<path:filename>")
 @api_login_required
 def images(filename: str):
+    # Only serve files that the image generator itself could have produced.
+    if not _IMAGE_NAME_RE.fullmatch(filename or ""):
+        return _error("Image not found.", 404)
     return send_from_directory(str(_svc().images.directory), filename, max_age=3600)

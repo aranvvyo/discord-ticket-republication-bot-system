@@ -106,10 +106,8 @@ class ChannelManager:
                         channel_mapping_id=mapping["id"], max_attempts=self.runtime.retry_max_attempts,
                     )
                     return
-            fields = {"dest_channel_name": after.name} if is_source else {"source_channel_name": after.name}
-            if is_source:
-                fields["source_channel_name"] = after.name
-            mapping = self.db.update_channel_mapping(mapping["id"], **fields)
+            mapping = self.db.update_channel_mapping(
+                mapping["id"], source_channel_name=after.name, dest_channel_name=after.name)
             self.log.sync(
                 M.EVENT_CHANNEL_UPDATED,
                 f"Channel renamed to #{after.name} and synced in ticket #{mapping['source_channel_name']}",
@@ -213,6 +211,8 @@ class ChannelManager:
             source_channel_id=channel.channel_id,
         )
 
+        created_here = False
+        dest_channel = None
         try:
             dest_channel = await self.gateway.find_channel_by_marker(dest_guild_id, dest_category_id, marker)
             recovered = dest_channel is not None
@@ -221,6 +221,7 @@ class ChannelManager:
                     dest_guild_id, dest_category_id, name, marker, source=channel,
                     channel_type="text",
                 )
+                created_here = True
             try:
                 mapping = self.db.create_channel_mapping(
                     source_guild_id=source_guild_id, source_channel_id=channel.channel_id,
@@ -235,6 +236,14 @@ class ChannelManager:
                     existing = (self.db.get_mapping_by_source(channel.channel_id)
                                 or self.db.get_mapping_by_dest(dest_channel.channel_id))
                     if existing is not None:
+                        if created_here:
+                            # The mapping belongs to another channel: remove the orphan we created.
+                            try:
+                                await self.gateway.delete_channel(dest_guild_id, dest_channel.channel_id)
+                            except Exception as cleanup_exc:
+                                self.log.error("channel_replication",
+                                               f"Could not remove orphan channel {dest_channel.channel_id}: {cleanup_exc}",
+                                               channel_mapping_id=existing["id"])
                         self.log.sync(M.EVENT_DUPLICATE_PREVENTED,
                                       f"Ticket #{name} mapping already exists",
                                       channel_mapping_id=existing["id"],
@@ -249,6 +258,13 @@ class ChannelManager:
                 self.log.error("channel_permissions",
                                f"Permission copy failed for #{name}: {exc}", channel_mapping_id=mapping["id"])
         except Exception as exc:
+            if created_here and dest_channel is not None:
+                # A failure after channel creation must not leave an orphan destination channel.
+                try:
+                    await self.gateway.delete_channel(dest_guild_id, dest_channel.channel_id)
+                except Exception as cleanup_exc:
+                    self.log.error("channel_replication",
+                                   f"Could not remove orphan channel {dest_channel.channel_id}: {cleanup_exc}")
             self.log.error("channel_replication",
                            f"Could not replicate ticket #{name} (channel {channel.channel_id}): {exc}",
                            detail=traceback.format_exc(limit=6))
@@ -426,12 +442,76 @@ class ChannelManager:
                 if mapping["status"] in M.MAPPING_LIVE_STATUSES and mapping["dest_channel_id"] is None:
                     # A previous replication failed after the source was recorded. Try again.
                     self.db.update_channel_mapping(mapping["id"], status=M.MAPPING_REMOVED)
+                elif mapping["status"] in M.MAPPING_LIVE_STATUSES:
+                    dest = await self.gateway.get_channel(
+                        mapping["dest_guild_id"], mapping["dest_channel_id"])
+                    if dest is not None:
+                        continue
+                    # Destination channel was removed while the bot was offline.
+                    repaired = await self._repair_destination(mapping, channel)
+                    if repaired is not None:
+                        created += 1
+                    continue
                 else:
                     continue
             result = await self.replicate_source_channel(channel)
             if result is not None:
                 created += 1
         return created
+
+    async def _repair_destination(self, mapping: dict, channel: ChannelInfo) -> Optional[dict]:
+        """Recreate a missing destination channel for an active mapping after downtime."""
+        name = (channel.name or mapping["source_channel_name"] or "").strip() \
+            or self.runtime.default_ticket_name
+        marker = channel_marker(channel.channel_id)
+        dest_guild_id = mapping["dest_guild_id"]
+        dest_category_id = self.runtime.dest_category_id
+        created_here = False
+        try:
+            dest_channel = await self.gateway.find_channel_by_marker(
+                dest_guild_id, dest_category_id, marker)
+            if dest_channel is None:
+                dest_channel = await self.gateway.create_channel(
+                    dest_guild_id, dest_category_id, name, marker, source=channel,
+                    channel_type="text",
+                )
+                created_here = True
+            try:
+                await self.gateway.copy_permissions(
+                    channel.guild_id, channel.channel_id, dest_guild_id, dest_channel.channel_id)
+            except Exception as exc:
+                self.log.error("channel_permissions",
+                               f"Permission copy failed for #{name}: {exc}",
+                               channel_mapping_id=mapping["id"])
+            updated = self.db.update_channel_mapping(
+                mapping["id"], dest_channel_id=dest_channel.channel_id,
+                dest_channel_name=dest_channel.name or name, status=M.MAPPING_ACTIVE, last_error=None,
+            )
+        except Exception as exc:
+            if created_here:
+                dest = locals().get("dest_channel")
+                if dest is not None:
+                    try:
+                        await self.gateway.delete_channel(dest_guild_id, dest.channel_id)
+                    except Exception:
+                        pass
+            self.log.error("channel_replication",
+                           f"Could not restore destination ticket #{name}: {exc}",
+                           detail=traceback.format_exc(limit=5), channel_mapping_id=mapping["id"])
+            self.log.sync(
+                M.EVENT_SYNC_FAILED,
+                f"Destination restore failed for #{name}: {exc}",
+                channel_mapping_id=mapping["id"], source_channel_id=channel.channel_id,
+            )
+            return None
+        self.db.touch_last_sync()
+        self.log.sync(
+            M.EVENT_CHANNEL_REPLICATED,
+            f"Ticket #{name} destination restored: {channel.channel_id} -> {updated['dest_channel_id']}",
+            channel_mapping_id=updated["id"], source_channel_id=channel.channel_id,
+            dest_channel_id=updated["dest_channel_id"],
+        )
+        return updated
 
     # ------------------------------------------------------------------ retries
     async def retry_event(self, event_type: str, payload: dict) -> None:
@@ -450,8 +530,8 @@ class ChannelManager:
             target_guild = mapping["dest_guild_id"] if is_source else mapping["source_guild_id"]
             target_channel = mapping["dest_channel_id"] if is_source else mapping["source_channel_id"]
             await self.gateway.rename_channel(target_guild, target_channel, payload["name"])
-            fields = {"dest_channel_name": payload["name"]} if is_source else {"source_channel_name": payload["name"]}
-            self.db.update_channel_mapping(mapping["id"], **fields)
+            self.db.update_channel_mapping(
+                mapping["id"], source_channel_name=payload["name"], dest_channel_name=payload["name"])
             self.log.sync(M.EVENT_CHANNEL_UPDATED, f"Renamed mapped channel to #{payload['name']}",
                           channel_mapping_id=mapping["id"],
                           source_channel_id=mapping["source_channel_id"],

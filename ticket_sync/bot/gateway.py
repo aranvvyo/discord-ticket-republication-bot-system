@@ -156,3 +156,8 @@ class Gateway(ABC):
 
     @abstractmethod
     async def permissions(self, guild_id: int, category_id: Optional[int]) -> list[PermissionCheck]: ...
+
+    async def connection_status(self) -> dict[str, Any]:
+        """Live gateway heartbeat and event state used by the Real-Time Monitor."""
+        return {"connected": False, "heartbeat_status": "unavailable", "latency_ms": None,
+                "last_event_type": None, "last_event_at": None, "intents": {}}

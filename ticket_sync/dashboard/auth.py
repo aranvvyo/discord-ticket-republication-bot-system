@@ -2,8 +2,9 @@
 
 * The panel has one user: the configured owner. The owner proves identity with
   ``DASHBOARD_PASSWORD`` from ``.env`` (never rendered anywhere, never sent to the browser).
-* Sessions are signed cookies (HttpOnly, SameSite=Lax). State-changing API calls also need
-  the per-session CSRF token sent in the ``X-CSRF-Token`` header.
+* Sessions are signed cookies (HttpOnly, SameSite=Lax, Secure on HTTPS) tied to a server-side
+  session row in SQLite, so logout and expiry revoke the cookie immediately. State-changing API
+  calls also need the per-session CSRF token sent in the ``X-CSRF-Token`` header.
 * Repeated wrong passwords from one address are rate limited.
 """
 from __future__ import annotations
@@ -13,13 +14,16 @@ import hmac
 import secrets
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Callable
 
-from flask import Flask, jsonify, redirect, request, session, url_for
+from flask import Flask, current_app, jsonify, redirect, request, session, url_for
 
 MAX_FAILURES = 5
+GLOBAL_MAX_FAILURES = 20
 LOCK_SECONDS = 300
+GLOBAL_KEY = "__global__"
 CSRF_HEADER = "X-CSRF-Token"
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -71,17 +75,46 @@ def get_csrf_token() -> str:
     return token
 
 
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def is_authenticated() -> bool:
-    return bool(session.get("authenticated"))
+    if not session.get("authenticated"):
+        return False
+    token = session.get("auth_token")
+    if not token:
+        return False
+    try:
+        return bool(current_app.service.db.dashboard_session_valid(_token_hash(token)))
+    except Exception:
+        return False
 
 
-def login_session(owner_id: int, display_name: str) -> None:
+def login_session(owner_id: int, display_name: str, session_hours: int | None = None) -> None:
     session.clear()
+    token = secrets.token_urlsafe(32)
+    if session_hours is None:
+        session_hours = int(current_app.ticket_settings.session_hours)
+    expires_at = (datetime.now(timezone.utc) + timedelta(hours=max(1, int(session_hours)))).isoformat(
+        timespec="seconds")
+    current_app.service.db.create_dashboard_session(_token_hash(token), expires_at)
+    session["auth_token"] = token
     session["authenticated"] = True
     session["owner_id"] = int(owner_id)
     session["owner_name"] = display_name
     session["csrf"] = secrets.token_urlsafe(32)
     session.permanent = True
+
+
+def logout_session() -> None:
+    token = session.get("auth_token")
+    if token:
+        try:
+            current_app.service.db.revoke_dashboard_session(_token_hash(token))
+        except Exception:
+            pass
+    session.clear()
 
 
 def login_required(view: Callable) -> Callable:
@@ -110,14 +143,21 @@ def api_login_required(view: Callable) -> Callable:
 
 
 def init_auth(app: Flask, settings) -> None:
+    cookie_secure = bool(getattr(settings, "cookie_secure", False))
     app.config.update(
         SECRET_KEY=settings.secret_key,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=cookie_secure,
         SESSION_COOKIE_NAME="ticket_sync_session",
         PERMANENT_SESSION_LIFETIME=__import__("datetime").timedelta(hours=settings.session_hours),
         MAX_CONTENT_LENGTH=2 * 1024 * 1024,
     )
+
+    @app.before_request
+    def mark_secure_cookie():
+        # Serve Secure cookies when the request arrived over HTTPS (or when forced in .env).
+        app.config["SESSION_COOKIE_SECURE"] = bool(cookie_secure or request.is_secure)
 
     @app.context_processor
     def inject_auth():
@@ -143,18 +183,20 @@ def init_auth(app: Flask, settings) -> None:
 
 
 def client_key() -> str:
-    return request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
+    # Never trust X-Forwarded-For here: a spoofed header must not bypass the login lockout.
+    return request.remote_addr or "unknown"
 
 
 def attempt_login(candidate: str, expected: str) -> tuple[bool, str]:
     key = client_key()
-    locked = _throttle.is_locked(key)
+    locked = max(_throttle.is_locked(GLOBAL_KEY), _throttle.is_locked(key))
     if locked:
         return False, f"Too many failed attempts. Try again in {locked} seconds."
     if not expected:
         return False, "Login is locked. Set DASHBOARD_PASSWORD in .env and restart the app."
     if not check_password(candidate, expected):
         _throttle.record_failure(key)
+        _throttle.record_failure(GLOBAL_KEY)
         return False, "Wrong password."
     _throttle.reset(key)
     return True, ""

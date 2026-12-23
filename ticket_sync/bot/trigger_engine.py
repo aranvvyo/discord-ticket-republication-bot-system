@@ -9,14 +9,37 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 import traceback
-from typing import Optional
 
 from ticket_sync.database import models as M
 from ticket_sync.services.log_service import LogService
 from ticket_sync.services.settings_service import RuntimeSettings
 
-from .gateway import Gateway, GatewayError
+from .gateway import Gateway
+
+# ReDoS guard: nested quantifiers / backreferences are rejected before any timing check.
+_UNSAFE_REGEX_RE = re.compile(r"\([^()]*[+*}][^()]*\)\s*[+*{]|\([^()]*\|[^()]*\)\s*[+*{]|\\[1-9]")
+_REGEX_MAX_LENGTH = 100
+_REGEX_TIME_LIMIT = 0.05
+
+
+def regex_is_safe(pattern: str) -> tuple[bool, str]:
+    """Return (ok, reason). Rejects long patterns, unsafe nesting and slow patterns."""
+    if not isinstance(pattern, str) or len(pattern) > _REGEX_MAX_LENGTH:
+        return False, f"Regular expression must be at most {_REGEX_MAX_LENGTH} characters."
+    try:
+        compiled = re.compile(pattern)
+    except re.error as exc:
+        return False, f"Invalid regular expression: {exc}"
+    if _UNSAFE_REGEX_RE.search(pattern):
+        return False, "Regular expression has nested quantifiers or backreferences and is not safe."
+    for sample in ("a" * 100, "ab" * 50, "!" * 100):
+        started = time.perf_counter()
+        compiled.search(sample)
+        if time.perf_counter() - started > _REGEX_TIME_LIMIT:
+            return False, "Regular expression is too slow on a 100-character channel name."
+    return True, ""
 
 
 class TriggerEngine:
@@ -45,6 +68,14 @@ class TriggerEngine:
         name = channel_name or ""
         mode = rule.get("match_mode") or "partial"
         case_sensitive = bool(rule.get("case_sensitive"))
+        if mode == "regex":
+            ok, _reason = regex_is_safe(keyword)
+            if not ok:
+                return False
+            try:
+                return re.search(keyword, name, 0 if case_sensitive else re.IGNORECASE) is not None
+            except re.error:
+                return False
         if not case_sensitive:
             keyword = keyword.lower()
             name = name.lower()
@@ -52,11 +83,6 @@ class TriggerEngine:
             return name == keyword
         if mode == "starts_with":
             return name.startswith(keyword)
-        if mode == "regex":
-            try:
-                return re.search(keyword, name, 0 if case_sensitive else re.IGNORECASE) is not None
-            except re.error:
-                return False
         return keyword in name  # partial (default)
 
     # ------------------------------------------------------------------ initial messages
@@ -108,6 +134,13 @@ class TriggerEngine:
             return {"trigger_id": rule["id"], "name": rule["name"], "status": "skipped"}
 
         delay = max(0.0, float(rule.get("delay_seconds") or 0))
+        total_delay = delay * max(0, len(responses) - 1)
+        if total_delay > M.MAX_TRIGGER_TOTAL_DELAY:
+            self._record_skip(
+                rule, mapping,
+                f"total delay {total_delay:.1f}s exceeds the {M.MAX_TRIGGER_TOTAL_DELAY:.0f}s limit",
+            )
+            return {"trigger_id": rule["id"], "name": rule["name"], "status": "skipped"}
         target = rule.get("target") or "both"
         try:
             if target == "destination":

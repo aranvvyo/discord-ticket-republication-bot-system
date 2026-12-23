@@ -6,7 +6,7 @@ and messages. It also supports targeted failures so retry and error paths can be
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Optional
 
 from ticket_sync.bot.gateway import (
     AttachmentInfo, BotIdentity, ChannelInfo, Gateway, GatewayError, GuildInfo, MessageInfo,
@@ -233,6 +233,15 @@ class FakeGateway(Gateway):
             return [PermissionCheck(key, False, "Server not available.") for key in PERMISSION_KEYS]
         return [PermissionCheck(key, key not in self.missing_permissions, "Checked on the category")
                 for key in PERMISSION_KEYS]
+
+    async def connection_status(self) -> dict:
+        return {
+            "connected": self.identity is not None,
+            "heartbeat_status": "ok", "latency_ms": 42,
+            "last_event_type": "MESSAGE_CREATE", "last_event_at": None,
+            "intents": {"guilds": True, "guild_messages": True,
+                        "message_content": True, "members": True},
+        }
 
 
 def make_message(message_id: int, channel_id: int, content: str = "", *, guild_id: int,

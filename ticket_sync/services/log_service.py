@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 from ticket_sync.database.db import TicketDatabase
@@ -61,6 +62,7 @@ class LogService:
             self.bus.publish({
                 "type": "log", "id": log_id, "event_type": event_type, "level": safe_level,
                 "message": safe_message, "channel_mapping_id": channel_mapping_id,
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             })
         return log_id
 
@@ -73,5 +75,7 @@ class LogService:
         if self.bus is not None:
             self.bus.publish({
                 "type": "error", "id": error_id, "category": category, "message": safe_message,
+                "event_type": "sync_failed", "level": "error",
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             })
         return error_id

@@ -9,13 +9,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import threading
+import time
 import traceback
 from typing import Any, Optional
 
 from ticket_sync.bot.channel_manager import ChannelManager
 from ticket_sync.bot.gateway import (BotIdentity, ChannelInfo, Gateway, GatewayError, MessageInfo)
 from ticket_sync.bot.message_sync import MessageSync
-from ticket_sync.bot.owner_reply import OwnerReplyError, OwnerReplyService
+from ticket_sync.bot.owner_reply import OwnerReplyService
 from ticket_sync.bot.trigger_engine import TriggerEngine
 from ticket_sync.config.settings import TicketSettings
 from ticket_sync.database import models as M
@@ -73,6 +75,10 @@ class SyncService:
         self.session_id: Optional[int] = None
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self._tasks: set[asyncio.Task] = set()
+        self.last_gateway_event: Optional[dict[str, Any]] = None
+        self.last_received_message: Optional[dict[str, Any]] = None
+        self._event_claims: dict[str, float] = {}
+        self._monitor_lock = threading.Lock()
 
     # ------------------------------------------------------------------ loop bridge
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -101,6 +107,35 @@ class SyncService:
         task.add_done_callback(self._tasks.discard)
         return task
 
+    # ------------------------------------------------------------------ monitor state
+    def note_gateway_event(self, event_type: str, at: Optional[str] = None) -> None:
+        with self._monitor_lock:
+            self.last_gateway_event = {"type": event_type, "at": at or M.utc_now()}
+
+    def note_received_message(self, message: MessageInfo) -> None:
+        with self._monitor_lock:
+            self.last_received_message = {
+                "message_id": message.message_id,
+                "channel_id": message.channel_id,
+                "guild_id": message.guild_id,
+                "author": self.log.redact(message.author_display_name or message.author_name),
+                "content_preview": self.log.preview(self.log.redact(message.content)),
+                "attachments": len(message.attachments),
+                "at": M.utc_now(),
+            }
+
+    def claim_event(self, key: str, window: float = 5.0) -> bool:
+        """True only for the first of two duplicate Discord events (raw + non-raw)."""
+        now = time.monotonic()
+        with self._monitor_lock:
+            for stale in [item for item, seen in self._event_claims.items() if now - seen > 60.0]:
+                self._event_claims.pop(stale, None)
+            seen = self._event_claims.get(key)
+            if seen is not None and now - seen < window:
+                return False
+            self._event_claims[key] = now
+            return True
+
     async def drain(self) -> None:
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
@@ -111,10 +146,24 @@ class SyncService:
             return
         self.connected = True
         self.bot_identity = identity
+        if self.session_id is not None:
+            # on_ready can fire again after a reconnect. Keep one session and do not run
+            # startup catch-up a second time.
+            self.log.sync(
+                M.EVENT_BOT_RECONNECTED,
+                f"Gateway ready again as {identity.username if identity else 'unknown'}; "
+                f"session {self.session_id} kept",
+            )
+            return
         self.db.close_stale_sessions()
         self.session_id = self.db.start_session(
             identity.user_id if identity else None, identity.username if identity else None,
         )
+        try:
+            pruned = self.db.prune_history(self.settings.log_retention_days)
+            log.info("Retention cleanup: %s", pruned)
+        except Exception as exc:
+            log.warning("Retention cleanup failed: %s", exc)
         await self.check_guilds()
         await self.startup_diagnostics()
         self.log.sync(
@@ -150,6 +199,13 @@ class SyncService:
     async def shutdown(self) -> None:
         if self.retry is not None:
             await self.retry.stop()
+        if self._tasks:
+            try:
+                await asyncio.wait_for(self.drain(), timeout=5.0)
+            except asyncio.TimeoutError:
+                for task in list(self._tasks):
+                    task.cancel()
+                await asyncio.gather(*list(self._tasks), return_exceptions=True)
         if self.session_id is not None:
             self.db.end_session(self.session_id, status="stopped")
             self.session_id = None
@@ -178,9 +234,14 @@ class SyncService:
                 category.name if category else None, connected=ok,
             )
             if not ok:
-                self.log.error("guild_check",
-                               f"{role.capitalize()} server or category not reachable "
-                               f"(guild {guild_id}, category {category_id}). Check IDs and bot membership.")
+                if guild is None:
+                    message = (f"{role.capitalize()} server {guild_id} is not available to the bot "
+                               f"(bot is not a member or the server ID is wrong).")
+                else:
+                    message = (f"{role.capitalize()} category {category_id} is not visible to the bot "
+                               f"in server {guild.name} ({guild_id}). Check the category ID and "
+                               f"the View Channels permission for the bot role.")
+                self.log.error("guild_check", message)
             result[role] = {"guild_id": guild_id, "guild_name": guild.name if guild else None,
                             "category_id": category_id, "category_name": category.name if category else None,
                             "connected": ok}
@@ -446,7 +507,7 @@ class SyncService:
         return row
 
     # ------------------------------------------------------------------ status
-    async def auth_status(self) -> dict[str, Any]:
+    async def _side_status(self) -> tuple[Optional[BotIdentity], dict[str, Any]]:
         identity = self.bot_identity
         if identity is None and self.gateway is not None:
             try:
@@ -501,6 +562,103 @@ class SyncService:
             info["permissions"] = checks
             info["missing_permissions"] = [c["label"] for c in checks if not c["ok"]]
             sides[role] = info
+        return identity, sides
+
+    @staticmethod
+    def _console_tag(event_type: str) -> str:
+        return {
+            M.EVENT_BOT_RECONNECTED: "CONNECTED",
+            M.EVENT_BOT_DISCONNECTED: "CONNECTED",
+            M.EVENT_TICKET_DETECTED: "TICKET",
+            M.EVENT_CHANNEL_REPLICATED: "SYNC",
+            M.EVENT_CHANNEL_UPDATED: "SYNC",
+            M.EVENT_CHANNEL_DELETED: "SYNC",
+            M.EVENT_CHANNEL_SKIPPED: "TICKET",
+            M.EVENT_TICKET_SETUP: "SYNC",
+            M.EVENT_TRIGGER_EXECUTED: "SYNC",
+            M.EVENT_TRIGGER_SKIPPED: "SYNC",
+            M.EVENT_MESSAGE_SYNCHRONIZED: "MESSAGE",
+            M.EVENT_MESSAGE_EDITED: "MESSAGE",
+            M.EVENT_MESSAGE_DELETED: "MESSAGE",
+            M.EVENT_OWNER_REPLY: "OWNER",
+            M.EVENT_DUPLICATE_PREVENTED: "SYNC",
+            M.EVENT_RETRY_EXECUTED: "SYNC",
+            M.EVENT_SYNC_FAILED: "ERROR",
+        }.get(event_type, "GATEWAY")
+
+    async def monitor_status(self) -> dict[str, Any]:
+        """Live connection data for the Real-Time Connection Monitor page."""
+        identity, sides = await self._side_status()
+        if self.gateway is not None:
+            try:
+                gateway_status = await self.gateway.connection_status()
+            except Exception as exc:
+                gateway_status = {
+                    "connected": False, "heartbeat_status": "error", "latency_ms": None,
+                    "last_event_type": None, "last_event_at": None, "intents": {},
+                    "error": str(exc),
+                }
+        else:
+            gateway_status = {
+                "connected": False, "heartbeat_status": "dashboard_only", "latency_ms": None,
+                "last_event_type": None, "last_event_at": None, "intents": {},
+            }
+        for side in (sides["source"], sides["destination"]):
+            side["category_access"] = bool(
+                side["connected"] and "View Channels" not in side["missing_permissions"])
+        latest_ticket = self.db.get_latest_channel_mapping()
+        latest_message_row = self.db.list_message_mappings(limit=1)
+        latest_error = self.db.list_error_logs(limit=1)
+        failed_logs = self.db.list_sync_logs(event_type=M.EVENT_SYNC_FAILED, limit=1)
+        logs = self.db.list_sync_logs(limit=80)
+        console = [
+            {"id": row["id"], "tag": self._console_tag(row["event_type"]),
+             "event_type": row["event_type"], "level": row["level"],
+             "message": row["message"], "created_at": row["created_at"],
+             "channel_mapping_id": row["channel_mapping_id"]}
+            for row in reversed(logs)
+        ]
+        with self._monitor_lock:
+            last_gateway_event = dict(self.last_gateway_event) if self.last_gateway_event else None
+            last_message = dict(self.last_received_message) if self.last_received_message else None
+        if last_gateway_event is None:
+            last_gateway_event = {"type": gateway_status.get("last_event_type"),
+                                  "at": gateway_status.get("last_event_at")}
+        if last_message is None:
+            if latest_message_row:
+                row = latest_message_row[0]
+                last_message = {
+                    "message_id": row.get("source_message_id") or row.get("dest_message_id"),
+                    "channel_id": row.get("source_channel_id"),
+                    "author": row.get("sender_name"),
+                    "content_preview": row.get("content_preview"),
+                    "attachments": 0, "at": row.get("created_at"),
+                }
+            else:
+                last_message = None
+        last_error = latest_error[0] if latest_error else (failed_logs[0] if failed_logs else None)
+        return {
+            "bot": {
+                "connected": bool(self.connected),
+                "username": identity.username if identity else None,
+                "user_id": identity.user_id if identity else None,
+                "avatar_url": identity.avatar_url if identity else None,
+                "dashboard_only": self.gateway is None,
+                "session_id": self.session_id,
+            },
+            "gateway": gateway_status,
+            "source": sides["source"],
+            "destination": sides["destination"],
+            "last_received_event": last_gateway_event,
+            "last_received_message": last_message,
+            "last_synchronized_ticket": latest_ticket,
+            "last_sync_error": last_error,
+            "last_failed_sync": failed_logs[0] if failed_logs else None,
+            "console": console,
+        }
+
+    async def auth_status(self) -> dict[str, Any]:
+        identity, sides = await self._side_status()
         latest = self.db.get_latest_session()
         health = self.db.get_setting("last_successful_sync_at")
         image = self.images.generate(

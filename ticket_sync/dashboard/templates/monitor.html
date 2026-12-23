@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="stat-grid" id="monitorGrid">
+  <div class="stat"><div class="label">Loading</div><div class="value">…</div></div>
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <div class="card-head">
+      <h2>Server and category access</h2>
+      <span class="hint">Checked live from the bot connection</span>
+    </div>
+    <div id="monitorSides" class="stack"><p class="typing">Checking source and destination…</p></div>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>Last activity</h2><span class="hint">Real bot and sync data</span></div>
+    <div id="monitorDetails" class="stack"><p class="typing">Loading activity…</p></div>
+  </section>
+</div>
+
+<section class="card">
+  <div class="card-head">
+    <h2>Live event console</h2>
+    <div class="row">
+      <span class="chip" id="monitorStream"><span class="dot"></span><span id="monitorStreamText">Connecting…</span></span>
+      <button class="btn btn-ghost btn-sm" id="monitorRefresh" type="button">Reload</button>
+    </div>
+  </div>
+  <div class="notice">Each line comes from a real Discord gateway or synchronization event. No example text is simulated.</div>
+  <div id="eventConsole" class="list" style="margin-top: 12px;"><p class="typing">Loading events…</p></div>
+</section>
+{% endblock %}

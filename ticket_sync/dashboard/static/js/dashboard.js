@@ -333,7 +333,18 @@
     const fields = ['source_guild_id', 'source_category_id', 'dest_guild_id', 'dest_category_id',
       'owner_user_id', 'owner_display_name', 'default_ticket_name'];
     function render(data) {
-      fields.forEach((key) => { const input = el(key); if (input) input.value = data[key] ?? ''; });
+      fields.forEach((key) => {
+        const input = el(key);
+        if (input) input.value = data[key] ?? '';
+        const envHint = el(`env_${key}`);
+        if (envHint && data.env) envHint.textContent = `From .env: ${data.env[key] ?? ''}`;
+      });
+      const mismatch = el('serverMismatch');
+      if (mismatch) {
+        mismatch.innerHTML = (data.mismatches && data.mismatches.length)
+          ? `<div class="notice warn">Database values differ from .env for: ${esc(data.mismatches.join(', '))}. The database value is used.</div>`
+          : '';
+      }
       const card = (title, info, guildKey, catKey, prefix) => {
         const ok = info && info.connected;
         return `<div class="row"><strong>${esc(title)}</strong>${ok ? badge('connected', 'green') : badge('not verified', 'amber')}</div>` +
@@ -587,6 +598,162 @@
     } else {
       setLive('warn', 'Live stream not supported; reload to refresh');
       setInterval(() => { if (!document.hidden) load(); }, 5000);
+    }
+  }
+
+  /* ================================================================== REAL-TIME MONITOR */
+  const MONITOR_TAGS = {
+    bot_reconnected: 'CONNECTED', bot_disconnected: 'CONNECTED',
+    ticket_detected: 'TICKET', channel_skipped: 'TICKET',
+    channel_replicated: 'SYNC', channel_updated: 'SYNC', channel_deleted: 'SYNC',
+    ticket_setup: 'SYNC', trigger_executed: 'SYNC', trigger_skipped: 'SYNC',
+    duplicate_prevented: 'SYNC', retry_executed: 'SYNC',
+    message_synchronized: 'MESSAGE', message_edited: 'MESSAGE', message_deleted: 'MESSAGE',
+    owner_reply: 'OWNER', sync_failed: 'ERROR',
+  };
+  const monitorTagFor = (type) => MONITOR_TAGS[type] || 'GATEWAY';
+
+  function monitorConsoleHtml(item) {
+    const tag = item.tag || monitorTagFor(item.event_type);
+    const kind = item.level === 'error' ? 'red' : (item.level === 'warning' ? 'amber' : 'blue');
+    return `<div class="list-item"><div class="grow">` +
+      `<div class="row">${badge(`[${tag}]`, kind)}${badge(eventLabel(item.event_type), 'muted')}` +
+      `<span class="meta">${esc(fmtTime(item.created_at))}</span></div>` +
+      `<div class="text">${esc(item.message)}</div></div></div>`;
+  }
+
+  async function initMonitor() {
+    const MAX_CONSOLE = 120;
+    let consoleEntries = [];
+    let seenIds = new Set();
+
+    function renderConsole() {
+      const node = el('eventConsole');
+      if (!node) return;
+      node.innerHTML = consoleEntries.length
+        ? consoleEntries.slice(-MAX_CONSOLE).map(monitorConsoleHtml).join('')
+        : '<p class="empty">No events recorded yet.</p>';
+    }
+
+    function addConsole(entry) {
+      if (!entry || !entry.message) return;
+      if (entry.id !== undefined && entry.id !== null) {
+        if (seenIds.has(entry.id)) return;
+        seenIds.add(entry.id);
+      }
+      consoleEntries.push(entry);
+      if (consoleEntries.length > MAX_CONSOLE) {
+        consoleEntries = consoleEntries.slice(-MAX_CONSOLE);
+        seenIds = new Set(consoleEntries.filter((item) => item.id !== undefined).map((item) => item.id));
+      }
+      renderConsole();
+    }
+
+    function sideCard(title, side) {
+      const ok = side && side.connected;
+      const access = side && side.category_access;
+      const missing = (side && side.missing_permissions) || [];
+      return `<div class="list-item"><div class="grow">` +
+        `<div class="row"><strong>${esc(title)}</strong>` +
+        `${ok ? badge('server connected', 'green') : badge('server not connected', 'red')} ` +
+        `${access ? badge('category access OK', 'green') : badge('category access missing', 'red')}</div>` +
+        `<div class="meta">Server: ${esc((side && side.guild_name) || '—')} <code>${esc((side && side.guild_id) || '—')}</code></div>` +
+        `<div class="meta">Category: ${esc((side && side.category_name) || '—')} <code>${esc((side && side.category_id) || '—')}</code></div>` +
+        (side && side.error ? `<div class="notice danger">${esc(side.error)}</div>` : '') +
+        (missing.length ? `<div class="notice warn">Missing permissions: ${esc(missing.join(', '))}</div>` : '') +
+        `</div></div>`;
+    }
+
+    function render(data) {
+      const bot = data.bot || {};
+      const gw = data.gateway || {};
+      const source = data.source || {};
+      const dest = data.destination || {};
+      const event = data.last_received_event || {};
+      const msg = data.last_received_message;
+      const ticket = data.last_synchronized_ticket;
+      const error = data.last_sync_error;
+      const heartOk = gw.heartbeat_status === 'ok';
+      const intents = gw.intents || {};
+      setChip(bot.connected, bot.username, bot.dashboard_only);
+      const cards = [
+        ['Bot connection', bot.connected ? 'Connected' : 'Disconnected',
+          bot.username || (bot.dashboard_only ? 'Dashboard-only mode' : 'No bot session'), bot.connected ? 'green' : 'amber'],
+        ['Gateway heartbeat', String(gw.heartbeat_status || 'unknown'),
+          gw.latency_ms === null || gw.latency_ms === undefined ? 'No heartbeat latency yet' : `${gw.latency_ms} ms latency`,
+          heartOk ? 'green' : 'amber'],
+        ['Source server', source.guild_name || 'Not checked',
+          `Category: ${source.category_name || '—'}`, source.connected ? 'green' : 'amber'],
+        ['Source category access', source.category_access ? 'Allowed' : 'Not verified',
+          `Category ID ${source.category_id || '—'}`, source.category_access ? 'green' : 'red'],
+        ['Destination server', dest.guild_name || 'Not checked',
+          `Category: ${dest.category_name || '—'}`, dest.connected ? 'green' : 'amber'],
+        ['Destination category access', dest.category_access ? 'Allowed' : 'Not verified',
+          `Category ID ${dest.category_id || '—'}`, dest.category_access ? 'green' : 'red'],
+        ['Message Content Intent', intents.message_content ? 'Enabled' : 'Not confirmed',
+          `Guilds: ${intents.guilds ? 'on' : 'off'} · Guild messages: ${intents.guild_messages ? 'on' : 'off'}`,
+          intents.message_content ? 'green' : 'amber'],
+        ['Last received event', event.type || '—', fmtTime(event.at), ''],
+      ];
+      el('monitorGrid').innerHTML = cards.map(([label, value, sub, cls]) => (
+        `<div class="stat ${cls}"><div class="label">${esc(label)}</div>` +
+        `<div class="value">${esc(value)}</div><div class="sub">${esc(sub)}</div></div>`
+      )).join('');
+      el('monitorSides').innerHTML = sideCard('Source server', source) + sideCard('Destination server', dest);
+      const detail = (label, value) => `<div class="list-item"><div class="grow">` +
+        `<div class="meta">${esc(label)}</div><div class="text">${value}</div></div></div>`;
+      el('monitorDetails').innerHTML =
+        detail('Last received message', msg
+          ? `${esc(msg.author || 'Unknown')}: ${esc(msg.content_preview || '(attachment)')} <span class="meta">${esc(fmtTime(msg.at))}</span>`
+          : '<span class="meta">No ticket message received yet.</span>') +
+        detail('Last synchronized ticket', ticket
+          ? `#${esc(ticket.source_channel_name || '—')} · source <code>${esc(ticket.source_channel_id || '—')}</code> → destination <code>${esc(ticket.dest_channel_id || '—')}</code> <span class="meta">${esc(fmtTime(ticket.last_activity_at || ticket.updated_at))}</span>`
+          : '<span class="meta">No ticket synchronized yet.</span>') +
+        detail('Last synchronization error', error
+          ? `${esc(error.message || '')} <span class="meta">${esc(fmtTime(error.created_at))}</span>`
+          : '<span class="meta">No synchronization error recorded.</span>');
+      (data.console || []).forEach((item) => addConsole(item));
+      renderConsole();
+    }
+
+    async function load() {
+      try {
+        render(await api('/api/monitor'));
+      } catch (err) { toast(err.message, 'error'); }
+    }
+
+    function setStream(state, text) {
+      const chip = el('monitorStream');
+      if (!chip) return;
+      chip.classList.remove('ok', 'bad', 'warn');
+      if (state) chip.classList.add(state);
+      el('monitorStreamText').textContent = text;
+    }
+
+    await load();
+    el('monitorRefresh').addEventListener('click', load);
+    setInterval(() => { if (!document.hidden) load(); }, 5000);
+
+    if (window.EventSource) {
+      const source = new EventSource('/api/live/stream');
+      source.addEventListener('ready', () => setStream('ok', 'Live stream connected'));
+      source.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'log' || data.type === 'error') {
+            addConsole({
+              id: data.id, event_type: data.event_type || data.category || 'log',
+              level: data.level || (data.type === 'error' ? 'error' : 'info'),
+              message: data.message, created_at: data.created_at,
+            });
+          }
+        } catch (err) { /* ignore malformed event */ }
+      };
+      source.onerror = () => setStream('warn', 'Reconnecting…');
+      source.onopen = () => setStream('ok', 'Live stream connected');
+      window.addEventListener('beforeunload', () => source.close());
+    } else {
+      setStream('warn', 'Live stream not supported; polling every 5 seconds');
     }
   }
 
@@ -960,6 +1127,18 @@
     function render(data) {
       booleans.forEach((key) => { const input = el(key); if (input) input.checked = Boolean(data.settings[key]); });
       numbers.forEach((key) => { const input = el(key); if (input) input.value = data.settings[key]; });
+      const envNotice = el('settingsEnvInfo');
+      if (envNotice && data.env_values) {
+        const diffs = data.mismatches || [];
+        const keys = ['sync_enabled', 'mirror_deletions', 'sync_edits', 'sync_deletes',
+          'send_initial_messages', 'use_webhooks', 'retry_max_attempts', 'retry_base_delay',
+          'retry_max_delay', 'max_attachment_mb'];
+        const envText = keys.map((key) => `${key}=${data.env_values[key]}`).join(' · ');
+        envNotice.innerHTML = (diffs.length
+          ? `<div class="notice warn">Database values differ from .env for: ${esc(diffs.join(', '))}. Use “Reset to .env” to restore a value.</div>`
+          : '<div class="notice">Database values match .env for these settings.</div>') +
+          `<div class="cell-sub">.env values: ${esc(envText)}</div>`;
+      }
       const env = data.environment;
       if (env) el('envInfo').innerHTML =
         `<dt>Bot token</dt><dd>${env.bot_token_configured ? badge('configured in .env', 'green') : badge('not set', 'red')} <span class="cell-sub">value never shown</span></dd>` +
@@ -1007,6 +1186,7 @@
       servers: initServers,
       tickets: initTickets,
       live: initLive,
+      monitor: initMonitor,
       triggers: initTriggers,
       templates: initTemplates,
       logs: initLogs,

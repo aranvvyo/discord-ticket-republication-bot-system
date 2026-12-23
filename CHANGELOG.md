@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased — Ticket Sync security and reliability audit
+
+**Real-time replication fixes**
+- Fixed the Admin Panel event-loop bridge: `run.py` now calls `service.set_loop(loop)`, so test ticket,
+  owner reply, permission check and monitor requests run on the bot loop instead of a new loop.
+- Fixed lost first messages: a message in the source category that arrives while its new ticket is
+  still being replicated now waits for the mapping and then syncs. It is no longer dropped.
+- Added `on_message_edit` and `on_message_delete` handlers next to the raw handlers. A dedupe key
+  makes sure the raw and non-raw event of one edit or delete sync only once.
+- Mirror webhooks are looked up again after a restart, so edits and deletes of mirrored messages
+  work even when the in-memory webhook cache is empty.
+- Startup catch-up now detects an active mapping whose destination channel was deleted while the
+  bot was offline and recreates that destination channel in place.
+- Rename sync now updates both channel names in the mapping for source and destination renames.
+- Guild checks now say if a server is missing from the bot or if a category is not visible (check
+  the category ID and View Channels permission).
+- Added **Real-Time Monitor** page (`/monitor`) and `/api/monitor`: bot connection, gateway heartbeat
+  and latency, intents, source/destination server and category access, last received event, last
+  received message, last synchronized ticket, last synchronization error and a live event console
+  built from real gateway and synchronization logs.
+
+**Security**
+- Admin Panel login lockout ignores `X-Forwarded-For` and adds a global limit (20 failures), so a
+  spoofed header cannot bypass it. `DASHBOARD_PASSWORD` shorter than 16 characters logs a warning.
+- Panel sessions are now stored server-side (`dashboard_sessions`, migration 003). Logout revokes
+  the cookie immediately and expired sessions are refused. Cookies get `Secure` on HTTPS (or with
+  `DASHBOARD_COOKIE_SECURE=true`).
+- Panel API rejects unknown fields, checks all IDs against Discord's snowflake range
+  (1..9223372036854775807), and limits image serving to generator file names.
+- Live stream closes when the session ends and after at most one hour.
+- Attachment downloads only accept Discord CDN URLs with redirects disabled (SSRF guard).
+- Non-owners whose display name matches the owner label are shown as `User`, so only `OWNER_USER_ID`
+  can appear as `Owner (Arnav)`.
+- Mirrored messages copy only allow-listed embed keys. Trigger regexes reject unsafe patterns
+  (nested quantifiers, alternation quantifiers, backreferences, >100 characters, slow matches);
+  total trigger delay between responses is capped at 30 seconds.
+
+**Reliability**
+- SQLite transactions now hold the connection lock for the whole `BEGIN IMMEDIATE`..`COMMIT`
+  block, so bot and panel threads cannot interleave on the one connection.
+- A retry whose ticket mapping is closed, removed or deleted is marked done instead of retried
+  forever. Failed replication after destination channel creation deletes the orphan channel.
+- Repeated `on_ready` after reconnect keeps one session and does not repeat catch-up or startup.
+  Shutdown drains or cancels pending sync tasks (5 s limit).
+- Startup retention cleanup (`LOG_RETENTION_DAYS`, default 30): old logs, trigger records, resolved
+  errors, finished retry events and expired panel sessions are removed; tickets and open errors stay.
+- Attachment size limit is passed from runtime settings instead of a hardcoded 8 MB.
+- Generated image cache is capped at 200 files.
+- Server Configuration and Advanced Settings show `.env` values and warn when database values differ;
+  reset to `.env` works for every editable key.
+
+**Dependencies and docs**
+- Pillow pinned to 13.0.0 (fixes known vulnerabilities in 12.3.0). `requirements-dev.txt` now includes
+  `ruff` and `pip-audit`. README, `.env.example` and the ticket sync test report are updated.
+
 ## 2.4.0 — Formats, moderation commands, speed
 
 **Announcement formats.** *New announcement* now starts with a format step:

@@ -42,9 +42,14 @@ class OwnerReplyService:
 
     def author_name_for(self, message: MessageInfo) -> str:
         """Public display name for a message author. The owner is always shown transparently."""
+        owner_label = clean_username(self.runtime.owner_display_name, "Owner")
         if self.is_owner(message.author_id):
-            return clean_username(self.runtime.owner_display_name, "Owner")
-        return clean_username(message.author_display_name or message.author_name, "User")
+            return owner_label
+        name = clean_username(message.author_display_name or message.author_name, "User")
+        if name.casefold() == owner_label.casefold():
+            # A non-owner must never appear as the owner just by changing a display name.
+            return "User"
+        return name
 
     async def _owner_avatar(self) -> Optional[str]:
         if self.gateway is None:
