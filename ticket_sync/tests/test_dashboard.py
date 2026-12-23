@@ -9,7 +9,6 @@ import pytest
 from ticket_sync.dashboard import auth as auth_module
 from ticket_sync.dashboard.app import create_app
 from ticket_sync.database import models as M
-from ticket_sync.database.models import seed_from_settings
 from ticket_sync.services.sync_service import SyncService
 from ticket_sync.tests.fakes import make_message
 
@@ -148,7 +147,7 @@ def test_overview_api_and_no_secret_leaks(ticket_settings, service, gateway):
     run(service.handle_message(make_message(61001, source.channel_id, "visible text", guild_id=1001)))
     run(service.check_guilds())
     client = make_client(service, ticket_settings)
-    csrf = login(client)
+    login(client)
 
     response = client.get("/api/overview")
     assert response.status_code == 200

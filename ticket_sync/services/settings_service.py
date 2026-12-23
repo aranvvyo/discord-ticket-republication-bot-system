@@ -17,13 +17,16 @@ class SettingError(ValueError):
     pass
 
 
+# Discord snowflake IDs are positive signed 64-bit integers.
+MAX_SNOWFLAKE = 9223372036854775807
+
 # key -> (type, minimum, maximum)
 _NUMERIC = {
-    "source_guild_id": (int, 1, None),
-    "source_category_id": (int, 1, None),
-    "dest_guild_id": (int, 1, None),
-    "dest_category_id": (int, 1, None),
-    "owner_user_id": (int, 1, None),
+    "source_guild_id": (int, 1, MAX_SNOWFLAKE),
+    "source_category_id": (int, 1, MAX_SNOWFLAKE),
+    "dest_guild_id": (int, 1, MAX_SNOWFLAKE),
+    "dest_category_id": (int, 1, MAX_SNOWFLAKE),
+    "owner_user_id": (int, 1, MAX_SNOWFLAKE),
     "max_attachment_mb": (int, 1, 100),
     "retry_max_attempts": (int, 1, 20),
     "retry_base_delay": (float, 0.0, 3600.0),

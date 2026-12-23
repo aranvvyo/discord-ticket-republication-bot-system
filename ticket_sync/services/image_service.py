@@ -34,6 +34,8 @@ WHITE = (242, 246, 255)
 MUTED = (150, 166, 200)
 TILE_FILL = (20, 34, 66, 255)
 
+MAX_CACHED_IMAGES = 200  # oldest generated PNGs are deleted above this cap
+
 KIND_LABELS = {
     "status": "BOT STATUS",
     "ticket": "TICKET REPLICATED",
@@ -81,7 +83,22 @@ class ImageService:
             image.save(tmp, format="PNG", optimize=True)
             tmp.replace(path)
             self._memo[filename] = path
+            self._prune_cache(keep=filename)
             return path
+
+    def _prune_cache(self, keep: str) -> None:
+        cap = max(1, int(MAX_CACHED_IMAGES))
+        images = self.list_images()  # newest first
+        if len(images) <= cap:
+            return
+        for old in images[cap:]:
+            if old.name == keep:
+                continue
+            try:
+                old.unlink()
+                self._memo.pop(old.name, None)
+            except OSError:
+                pass
 
     def render(self, kind: str, title: str, subtitle: str = "", *, status: str = "ok",
                metrics: Optional[dict[str, Any]] = None) -> Image.Image:

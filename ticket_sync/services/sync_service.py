@@ -15,7 +15,7 @@ from typing import Any, Optional
 from ticket_sync.bot.channel_manager import ChannelManager
 from ticket_sync.bot.gateway import (BotIdentity, ChannelInfo, Gateway, GatewayError, MessageInfo)
 from ticket_sync.bot.message_sync import MessageSync
-from ticket_sync.bot.owner_reply import OwnerReplyError, OwnerReplyService
+from ticket_sync.bot.owner_reply import OwnerReplyService
 from ticket_sync.bot.trigger_engine import TriggerEngine
 from ticket_sync.config.settings import TicketSettings
 from ticket_sync.database import models as M
@@ -111,10 +111,24 @@ class SyncService:
             return
         self.connected = True
         self.bot_identity = identity
+        if self.session_id is not None:
+            # on_ready can fire again after a reconnect. Keep one session and do not run
+            # startup catch-up a second time.
+            self.log.sync(
+                M.EVENT_BOT_RECONNECTED,
+                f"Gateway ready again as {identity.username if identity else 'unknown'}; "
+                f"session {self.session_id} kept",
+            )
+            return
         self.db.close_stale_sessions()
         self.session_id = self.db.start_session(
             identity.user_id if identity else None, identity.username if identity else None,
         )
+        try:
+            pruned = self.db.prune_history(self.settings.log_retention_days)
+            log.info("Retention cleanup: %s", pruned)
+        except Exception as exc:
+            log.warning("Retention cleanup failed: %s", exc)
         await self.check_guilds()
         await self.startup_diagnostics()
         self.log.sync(
@@ -150,6 +164,13 @@ class SyncService:
     async def shutdown(self) -> None:
         if self.retry is not None:
             await self.retry.stop()
+        if self._tasks:
+            try:
+                await asyncio.wait_for(self.drain(), timeout=5.0)
+            except asyncio.TimeoutError:
+                for task in list(self._tasks):
+                    task.cancel()
+                await asyncio.gather(*list(self._tasks), return_exceptions=True)
         if self.session_id is not None:
             self.db.end_session(self.session_id, status="stopped")
             self.session_id = None

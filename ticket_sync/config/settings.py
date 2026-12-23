@@ -52,6 +52,8 @@ class TicketSettings:
     retry_base_delay: float
     retry_max_delay: float
     max_attachment_mb: int
+    log_retention_days: int = 30
+    cookie_secure: bool = False
 
 
 def _int(env: dict, key: str, default: int, minimum: int | None = None) -> int:
@@ -78,6 +80,13 @@ def _float(env: dict, key: str, default: float, minimum: float | None = None) ->
     if minimum is not None and value < minimum:
         raise TicketSettingsError(f"{key} must be at least {minimum}.")
     return value
+
+
+def _bool(env: dict, key: str, default: bool = False) -> bool:
+    raw = (env.get(key) or "").strip().lower()
+    if raw == "":
+        return default
+    return raw in ("1", "true", "yes", "on")
 
 
 def load_ticket_settings(env: dict | None = None, *, load_env_file: bool = True) -> TicketSettings:
@@ -120,4 +129,6 @@ def load_ticket_settings(env: dict | None = None, *, load_env_file: bool = True)
         retry_base_delay=_float(env, "RETRY_BASE_DELAY", 5.0, minimum=0.0),
         retry_max_delay=_float(env, "RETRY_MAX_DELAY", 300.0, minimum=0.0),
         max_attachment_mb=_int(env, "MAX_ATTACHMENT_MB", 8, minimum=1),
+        log_retention_days=_int(env, "LOG_RETENTION_DAYS", 30, minimum=1),
+        cookie_secure=_bool(env, "DASHBOARD_COOKIE_SECURE", False),
     )

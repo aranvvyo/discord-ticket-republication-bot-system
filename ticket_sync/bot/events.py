@@ -7,7 +7,7 @@ Handlers hand long work to background tasks so the gateway stays responsive.
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any
 
 import discord
 
@@ -99,7 +99,8 @@ async def on_message(bot: discord.Client, service: SyncService, gateway: Discord
         return
     if not _is_mapped_channel(service, message.channel.id):
         return
-    info = await message_info_from_discord(message, download=True)
+    info = await message_info_from_discord(
+        message, download=True, max_bytes=service.runtime.max_attachment_bytes)
     service.spawn(service.handle_message(info), "message")
 
 

@@ -41,7 +41,6 @@ def login_post():
     password = request.form.get("password") or ""
     ok, message = auth.attempt_login(password, current_app.ticket_settings.dashboard_password)
     if ok:
-        settings = current_app.ticket_settings
         runtime = current_app.service.runtime
         auth.login_session(runtime.owner_user_id, runtime.owner_display_name)
         session["owner_name"] = runtime.owner_display_name
@@ -56,7 +55,7 @@ def login_post():
 @bp.get("/logout")
 @bp.post("/logout")
 def logout():
-    session.clear()
+    auth.logout_session()
     return redirect(url_for("pages.login"))
 
 

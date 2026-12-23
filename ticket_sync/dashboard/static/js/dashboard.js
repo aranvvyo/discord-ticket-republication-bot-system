@@ -333,7 +333,18 @@
     const fields = ['source_guild_id', 'source_category_id', 'dest_guild_id', 'dest_category_id',
       'owner_user_id', 'owner_display_name', 'default_ticket_name'];
     function render(data) {
-      fields.forEach((key) => { const input = el(key); if (input) input.value = data[key] ?? ''; });
+      fields.forEach((key) => {
+        const input = el(key);
+        if (input) input.value = data[key] ?? '';
+        const envHint = el(`env_${key}`);
+        if (envHint && data.env) envHint.textContent = `From .env: ${data.env[key] ?? ''}`;
+      });
+      const mismatch = el('serverMismatch');
+      if (mismatch) {
+        mismatch.innerHTML = (data.mismatches && data.mismatches.length)
+          ? `<div class="notice warn">Database values differ from .env for: ${esc(data.mismatches.join(', '))}. The database value is used.</div>`
+          : '';
+      }
       const card = (title, info, guildKey, catKey, prefix) => {
         const ok = info && info.connected;
         return `<div class="row"><strong>${esc(title)}</strong>${ok ? badge('connected', 'green') : badge('not verified', 'amber')}</div>` +
@@ -960,6 +971,18 @@
     function render(data) {
       booleans.forEach((key) => { const input = el(key); if (input) input.checked = Boolean(data.settings[key]); });
       numbers.forEach((key) => { const input = el(key); if (input) input.value = data.settings[key]; });
+      const envNotice = el('settingsEnvInfo');
+      if (envNotice && data.env_values) {
+        const diffs = data.mismatches || [];
+        const keys = ['sync_enabled', 'mirror_deletions', 'sync_edits', 'sync_deletes',
+          'send_initial_messages', 'use_webhooks', 'retry_max_attempts', 'retry_base_delay',
+          'retry_max_delay', 'max_attachment_mb'];
+        const envText = keys.map((key) => `${key}=${data.env_values[key]}`).join(' · ');
+        envNotice.innerHTML = (diffs.length
+          ? `<div class="notice warn">Database values differ from .env for: ${esc(diffs.join(', '))}. Use “Reset to .env” to restore a value.</div>`
+          : '<div class="notice">Database values match .env for these settings.</div>') +
+          `<div class="cell-sub">.env values: ${esc(envText)}</div>`;
+      }
       const env = data.environment;
       if (env) el('envInfo').innerHTML =
         `<dt>Bot token</dt><dd>${env.bot_token_configured ? badge('configured in .env', 'green') : badge('not set', 'red')} <span class="cell-sub">value never shown</span></dd>` +

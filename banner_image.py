@@ -14,7 +14,7 @@ from typing import Optional
 from PIL import Image, ImageDraw, ImageFilter
 
 from image_generator import (
-    BG_BOTTOM, BG_TOP, CARD_FILL, CARD_OUTLINE, DEFAULT_ACCENT, MUTED, WHITE,
+    BG_BOTTOM, BG_TOP, CARD_FILL, CARD_OUTLINE, DEFAULT_ACCENT, WHITE,
     _text_width, fit_to_width, load_font, sanitize_text,
 )
 
