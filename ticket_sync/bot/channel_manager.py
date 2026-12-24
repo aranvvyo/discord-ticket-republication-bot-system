@@ -147,12 +147,25 @@ class ChannelManager:
         self.db.set_mapping_status(mapping["id"], new_status)
         other_guild = mapping["dest_guild_id"] if side == "source" else mapping["source_guild_id"]
         other_channel = mapping["dest_channel_id"] if side == "source" else mapping["source_channel_id"]
+        if side == "source":
+            log.info("[SOURCE_TICKET_DELETED] guild_id=%s channel_id=%s ticket=%s mapping_id=%s",
+                     guild_id, channel_id, mapping["source_channel_name"], mapping["id"])
+        else:
+            log.info("[DESTINATION_DELETED] guild_id=%s channel_id=%s ticket=%s mapping_id=%s",
+                     guild_id, channel_id, mapping["source_channel_name"], mapping["id"])
         note = ""
         if self.runtime.mirror_deletions and other_channel is not None:
             try:
                 await self.gateway.delete_channel(other_guild, other_channel)
+                log.info("[DESTINATION_DELETED] guild_id=%s channel_id=%s ticket=%s mapping_id=%s mirrored=true",
+                         other_guild, other_channel, mapping["source_channel_name"], mapping["id"])
             except Exception as exc:
                 note = f" (mirror delete failed: {exc})"
+                log.error(
+                    "[SYNC_FAILED] component=channel_manager operation=delete_mirror ticket=%s "
+                    "guild_id=%s channel_id=%s reason=%s will_retry=true",
+                    mapping["source_channel_name"], other_guild, other_channel, exc,
+                )
                 self.log.error("channel_delete",
                                f"Could not mirror delete for #{mapping['source_channel_name']}: {exc}",
                                detail=traceback.format_exc(limit=4), channel_mapping_id=mapping["id"])
@@ -161,6 +174,13 @@ class ChannelManager:
                               channel_mapping_id=mapping["id"],
                               source_channel_id=mapping["source_channel_id"],
                               dest_channel_id=mapping["dest_channel_id"])
+                # Retry by ID even though the mapping is already marked deleted. The payload
+                # has channel_mapping_id=None so the retry service does not close it early.
+                self.db.enqueue_event(
+                    "delete_channel",
+                    {"guild_id": other_guild, "channel_id": other_channel, "mapping_id": mapping["id"]},
+                    channel_mapping_id=None, max_attempts=self.runtime.retry_max_attempts,
+                )
         # Threads under a deleted ticket can no longer be reached.
         for child in self.db.list_channel_mappings(limit=1000):
             if child.get("parent_mapping_id") == mapping["id"] and child["status"] in M.MAPPING_LIVE_STATUSES:
@@ -192,6 +212,9 @@ class ChannelManager:
                                         enqueue_on_failure: bool = True) -> Optional[dict]:
         existing = self.db.get_mapping_by_source(channel.channel_id)
         if existing is not None:
+            log.info("[TICKET_MAPPING_FOUND] source_channel_id=%s dest_channel_id=%s ticket=%s status=%s",
+                     existing["source_channel_id"], existing["dest_channel_id"],
+                     existing["source_channel_name"], existing["status"])
             self.log.sync(
                 M.EVENT_DUPLICATE_PREVENTED,
                 f"Ticket #{channel.name} is already mapped; no duplicate channel was created",
@@ -205,6 +228,8 @@ class ChannelManager:
         dest_category_id = self.runtime.dest_category_id
         name = (channel.name or "").strip() or self.runtime.default_ticket_name
         marker = channel_marker(channel.channel_id)
+        log.info("[TICKET_DETECTED] guild_id=%s source_channel_id=%s name=%s category_id=%s",
+                 channel.guild_id, channel.channel_id, name, channel.category_id)
         self.log.sync(
             M.EVENT_TICKET_DETECTED,
             f"New ticket detected: #{name} (channel {channel.channel_id})",
@@ -222,6 +247,8 @@ class ChannelManager:
                     channel_type="text",
                 )
                 created_here = True
+                log.info("[DESTINATION_CREATED] source_channel_id=%s dest_channel_id=%s name=%s guild_id=%s",
+                         channel.channel_id, dest_channel.channel_id, name, dest_guild_id)
             try:
                 mapping = self.db.create_channel_mapping(
                     source_guild_id=source_guild_id, source_channel_id=channel.channel_id,
@@ -265,6 +292,11 @@ class ChannelManager:
                 except Exception as cleanup_exc:
                     self.log.error("channel_replication",
                                    f"Could not remove orphan channel {dest_channel.channel_id}: {cleanup_exc}")
+            log.error(
+                "[SYNC_FAILED] component=channel_manager operation=replicate_ticket ticket=%s "
+                "guild_id=%s channel_id=%s reason=%s will_retry=%s",
+                name, channel.guild_id, channel.channel_id, exc, bool(enqueue_on_failure),
+            )
             self.log.error("channel_replication",
                            f"Could not replicate ticket #{name} (channel {channel.channel_id}): {exc}",
                            detail=traceback.format_exc(limit=6))
@@ -281,6 +313,9 @@ class ChannelManager:
                 )
             return None
 
+        if recovered:
+            log.info("[TICKET_MAPPING_FOUND] source_channel_id=%s dest_channel_id=%s name=%s recovered=true",
+                     channel.channel_id, dest_channel.channel_id, name)
         self.db.touch_last_sync()
         self.log.sync(
             M.EVENT_CHANNEL_REPLICATED,
@@ -504,6 +539,8 @@ class ChannelManager:
                 channel_mapping_id=mapping["id"], source_channel_id=channel.channel_id,
             )
             return None
+        log.info("[DESTINATION_CREATED] source_channel_id=%s dest_channel_id=%s name=%s restored=true",
+                 channel.channel_id, updated["dest_channel_id"], name)
         self.db.touch_last_sync()
         self.log.sync(
             M.EVENT_CHANNEL_REPLICATED,
@@ -536,5 +573,16 @@ class ChannelManager:
                           channel_mapping_id=mapping["id"],
                           source_channel_id=mapping["source_channel_id"],
                           dest_channel_id=mapping["dest_channel_id"])
+        elif event_type == "delete_channel":
+            guild_id = int(payload["guild_id"])
+            channel_id = int(payload["channel_id"])
+            await self.gateway.delete_channel(guild_id, channel_id)
+            log.info("[DESTINATION_DELETED] guild_id=%s channel_id=%s retry=true", guild_id, channel_id)
+            self.log.sync(
+                M.EVENT_CHANNEL_DELETED,
+                f"Destination channel {channel_id} deletion completed after retry",
+                channel_mapping_id=payload.get("mapping_id"),
+                dest_channel_id=channel_id,
+            )
         else:
             raise GatewayError(f"Unknown retry event type: {event_type}")

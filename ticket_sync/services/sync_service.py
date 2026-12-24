@@ -75,6 +75,7 @@ class SyncService:
         self.session_id: Optional[int] = None
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self._tasks: set[asyncio.Task] = set()
+        self._channel_locks: dict[int, asyncio.Lock] = {}
         self.last_gateway_event: Optional[dict[str, Any]] = None
         self.last_received_message: Optional[dict[str, Any]] = None
         self._event_claims: dict[str, float] = {}
@@ -106,6 +107,32 @@ class SyncService:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
+
+    def _channel_lock(self, channel_id: int) -> asyncio.Lock:
+        lock = self._channel_locks.get(int(channel_id))
+        if lock is None:
+            lock = asyncio.Lock()
+            self._channel_locks[int(channel_id)] = lock
+        return lock
+
+    async def _run_channel_serial(self, channel_id: int, coro, label: str) -> None:
+        # Discord events for one ticket are processed in arrival order. Without this lock
+        # two messages could be sent in a different order, or an edit could run before the
+        # message it edits has been saved.
+        async with self._channel_lock(channel_id):
+            try:
+                await coro
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                log.error("[SYNC_FAILED] component=task operation=%s channel_id=%s reason=%s will_retry=false",
+                          label, channel_id, exc)
+                self.log.error("task", f"Background task '{label}' failed: {exc}",
+                               detail=traceback.format_exc(limit=6))
+
+    def spawn_channel(self, channel_id: int, coro, label: str = "task") -> asyncio.Task:
+        """Like spawn(), but keeps work for one channel in order."""
+        return self.spawn(self._run_channel_serial(int(channel_id), coro, label), label)
 
     # ------------------------------------------------------------------ monitor state
     def note_gateway_event(self, event_type: str, at: Optional[str] = None) -> None:
@@ -356,7 +383,9 @@ class SyncService:
         if self.message_sync is not None and event_type in ("message", "edit", "delete"):
             await self.message_sync.retry_event(event_type, payload)
             return
-        if self.channel_manager is not None and event_type in ("replicate_channel", "rename"):
+        if self.channel_manager is not None and event_type in (
+            "replicate_channel", "rename", "delete_channel"
+        ):
             await self.channel_manager.retry_event(event_type, payload)
             return
         raise GatewayError(f"Unknown retry event type: {event_type}")

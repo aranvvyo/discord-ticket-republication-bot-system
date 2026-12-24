@@ -88,6 +88,10 @@ class RetryService:
                     )
                     processed += 1
                     continue
+            log.info(
+                "[RETRY_STARTED] event_id=%s event_type=%s attempt=%s/%s mapping_id=%s",
+                event_id, event_type, attempts + 1, max_attempts, event.get("channel_mapping_id"),
+            )
             try:
                 await self.handler(event_type, event["payload"])
             except asyncio.CancelledError:
@@ -96,6 +100,11 @@ class RetryService:
                 attempts += 1
                 detail = traceback.format_exc(limit=4)
                 if attempts >= max_attempts:
+                    log.error(
+                        "[SYNC_FAILED] component=retry_service operation=retry event_id=%s "
+                        "event_type=%s attempt=%s/%s reason=%s will_retry=false",
+                        event_id, event_type, attempts, max_attempts, exc,
+                    )
                     self.db.mark_event_dead(event_id, attempts, str(exc))
                     self.log.error(
                         "retry",
@@ -109,6 +118,11 @@ class RetryService:
                     )
                 else:
                     delay = self.backoff_seconds(attempts)
+                    log.warning(
+                        "[RETRY_FAILED] event_id=%s event_type=%s attempt=%s/%s "
+                        "next_try_in=%.0fs reason=%s will_retry=true",
+                        event_id, event_type, attempts, max_attempts, delay, exc,
+                    )
                     self.db.mark_event_retry(event_id, attempts, M.utc_after(delay), str(exc))
                     self.log.error(
                         "retry",
@@ -118,6 +132,8 @@ class RetryService:
                     )
             else:
                 self.db.mark_event_done(event_id)
+                log.info("[RETRY_SUCCEEDED] event_id=%s event_type=%s attempts=%s",
+                         event_id, event_type, attempts)
                 if attempts > 0:
                     self.log.sync(
                         M.EVENT_RETRY_EXECUTED,

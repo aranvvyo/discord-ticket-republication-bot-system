@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import sqlite3
 import traceback
 from typing import Any, Optional
@@ -25,6 +26,8 @@ from ticket_sync.services.log_service import LogService
 from ticket_sync.services.settings_service import RuntimeSettings
 
 from .gateway import AttachmentInfo, Gateway, MessageInfo
+
+log = logging.getLogger("ticket_sync.messages")
 
 MAX_CONTENT = 2000
 _BOT_FALLBACK = "Ticket Sync"
@@ -229,6 +232,12 @@ class MessageSync:
                 return self.db.get_message_by_source_id(source_id) or self.db.get_message_by_dest_id(dest_id) or {}
         except Exception as exc:
             detail = traceback.format_exc(limit=4)
+            log.error(
+                "[SYNC_FAILED] component=message_sync operation=message ticket=%s channel_id=%s "
+                "message_id=%s reason=%s will_retry=%s",
+                mapping["source_channel_name"], message.channel_id, message.message_id, exc,
+                bool(enqueue_on_failure),
+            )
             self.log.error("message_sync",
                            f"Could not sync message in ticket #{mapping['source_channel_name']}: {exc}",
                            detail=detail, channel_mapping_id=mapping["id"])
@@ -253,6 +262,11 @@ class MessageSync:
 
         self.db.touch_mapping(mapping["id"])
         self.db.touch_last_sync()
+        log.info(
+            "[MESSAGE_REPUBLISHED] ticket=%s message_mapping_id=%s source_message_id=%s "
+            "dest_message_id=%s direction=%s",
+            mapping["source_channel_name"], row["id"], source_id, dest_id, direction,
+        )
         event = M.EVENT_OWNER_REPLY if etype == "owner_reply" else M.EVENT_MESSAGE_SYNCHRONIZED
         label = "Owner reply" if etype == "owner_reply" else "Message"
         self.log.sync(
@@ -363,6 +377,11 @@ class MessageSync:
         try:
             await self.gateway.edit_message(target_guild, target_channel, counterpart, content, embeds=embeds or None)
         except Exception as exc:
+            log.error(
+                "[SYNC_FAILED] component=message_sync operation=edit ticket=%s channel_id=%s "
+                "message_id=%s reason=%s will_retry=%s",
+                mapping["source_channel_name"], channel_id, message_id, exc, bool(enqueue_on_failure),
+            )
             self.log.error("message_edit",
                            f"Could not sync edit in ticket #{mapping['source_channel_name']}: {exc}",
                            detail=traceback.format_exc(limit=4), channel_mapping_id=mapping["id"])
@@ -383,6 +402,8 @@ class MessageSync:
         self.db.update_message_mapping(row["id"], content_preview=self.log.preview(content))
         self.db.touch_mapping(mapping["id"])
         self.db.touch_last_sync()
+        log.info("[MESSAGE_EDITED] ticket=%s message_mapping_id=%s message_id=%s",
+                 mapping["source_channel_name"], row["id"], message_id)
         self.log.sync(
             M.EVENT_MESSAGE_EDITED,
             f"Message edit synced in #{mapping['source_channel_name']}: {self.log.preview(content)}",
@@ -408,6 +429,11 @@ class MessageSync:
             try:
                 await self.gateway.delete_message(target_guild, target_channel, counterpart)
             except Exception as exc:
+                log.error(
+                    "[SYNC_FAILED] component=message_sync operation=delete ticket=%s channel_id=%s "
+                    "message_id=%s reason=%s will_retry=%s",
+                    mapping["source_channel_name"], channel_id, message_id, exc, bool(enqueue_on_failure),
+                )
                 self.log.error("message_delete",
                                f"Could not sync delete in ticket #{mapping['source_channel_name']}: {exc}",
                                detail=traceback.format_exc(limit=4), channel_mapping_id=mapping["id"])
@@ -428,6 +454,8 @@ class MessageSync:
         self.db.mark_message_deleted(row["id"])
         self.db.touch_mapping(mapping["id"])
         self.db.touch_last_sync()
+        log.info("[MESSAGE_DELETED] ticket=%s message_mapping_id=%s message_id=%s",
+                 mapping["source_channel_name"], row["id"], message_id)
         self.log.sync(
             M.EVENT_MESSAGE_DELETED,
             f"Message deletion synced in #{mapping['source_channel_name']}",

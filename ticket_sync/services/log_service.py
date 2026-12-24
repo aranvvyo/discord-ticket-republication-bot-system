@@ -16,6 +16,27 @@ from ticket_sync.services.event_bus import EventBus
 REDACTED = "[REDACTED]"
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}")
 
+# Structured log tags requested for debugging. One event type maps to one stable tag.
+LOG_TAGS = {
+    "ticket_detected": "TICKET_DETECTED",
+    "channel_replicated": "DESTINATION_CREATED",
+    "channel_skipped": "CHANNEL_SKIPPED",
+    "channel_updated": "CHANNEL_UPDATED",
+    "channel_deleted": "TICKET_DELETED",
+    "message_synchronized": "MESSAGE_REPUBLISHED",
+    "message_edited": "MESSAGE_EDITED",
+    "message_deleted": "MESSAGE_DELETED",
+    "trigger_executed": "TRIGGER_EXECUTED",
+    "trigger_skipped": "TRIGGER_SKIPPED",
+    "ticket_setup": "TICKET_SETUP",
+    "duplicate_prevented": "DUPLICATE_PREVENTED",
+    "sync_failed": "SYNC_FAILED",
+    "bot_disconnected": "SOURCE_DISCONNECTED",
+    "bot_reconnected": "SOURCE_CONNECTED",
+    "owner_reply": "OWNER_REPLY",
+    "retry_executed": "RETRY_SUCCEEDED",
+}
+
 log = logging.getLogger("ticket_sync.events")
 
 
@@ -57,7 +78,8 @@ class LogService:
             source_channel_id=source_channel_id, dest_channel_id=dest_channel_id,
             message_mapping_id=message_mapping_id, detail=safe_detail, level=safe_level,
         )
-        log.info("[%s] %s", event_type, safe_message)
+        tag = LOG_TAGS.get(event_type, event_type.upper())
+        log.info("[%s] event_type=%s %s", tag, event_type, safe_message)
         if self.bus is not None:
             self.bus.publish({
                 "type": "log", "id": log_id, "event_type": event_type, "level": safe_level,
@@ -71,7 +93,7 @@ class LogService:
         safe_message = self.redact(message)
         safe_detail = self.redact(detail) if detail else None
         error_id = self.db.log_error(category, safe_message, safe_detail, channel_mapping_id)
-        log.error("[%s] %s", category, safe_message)
+        log.error("[SYNC_FAILED] category=%s %s", category, safe_message)
         if self.bus is not None:
             self.bus.publish({
                 "type": "error", "id": error_id, "category": category, "message": safe_message,

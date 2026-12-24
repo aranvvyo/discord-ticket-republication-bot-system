@@ -428,6 +428,20 @@ Changing a guild or category ID does not close active tickets: existing mappings
 through the stored channel IDs. New source channels are detected only in the new category (or new
 source guild), and new destination channels are created in the new destination category/guild.
 
+## Discord admin commands (prefix `,`)
+
+The ticket sync bot also accepts prefix commands in Discord. Only the configured owner, an
+Administrator or a member with Manage Server can use them:
+
+| Command | What it shows |
+|---|---|
+| `,status` (aliases `,syncstatus`, `,ticketstatus`) | Bot connection, source and destination server/category, missing permissions, active tickets, synced messages, queued retries and open errors |
+| `,check` (alias `,synccheck`) | Runs the server/category/permission check again and reports the result |
+| `,errors` (alias `,syncerrors`) | The 8 most recent open errors from the Error Logs |
+
+The web Admin Panel already shows the same information in more detail. The ticket sync system
+uses the official Discord bot API only; it never uses a user token or self-bot account.
+
 ## Architecture
 
 ```

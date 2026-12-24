@@ -6,12 +6,14 @@ ruff 0.17.8, pip-audit 2.10.1.
 Commands: `python -m pytest ticket_sync/tests -q`, `python -m pytest -q`,
 `python -m compileall -q ticket_sync run.py`, `ruff check ticket_sync run.py --select E4,E7,E9,F`.
 
-## Result: **123 ticket sync tests passed, 0 failed, 0 skipped**
+## Result: **131 ticket sync tests passed, 0 failed, 0 skipped**
 
 - 265 existing tests of the announcement bot in this repository still pass (388 total).
 - 89 tests covered the ticket replication system before the audit; 21 regression tests were added
-  in `test_audit_fixes.py` during the security and reliability audit, and 13 real-time event,
-  monitor and restart-recovery tests were added in `test_realtime_events.py`.
+  in `test_audit_fixes.py` during the security and reliability audit, 13 real-time event,
+  monitor and restart-recovery tests were added in `test_realtime_events.py`, and 8 tests were
+  added in `test_debug_fixes.py` for message ordering, delete retries, uncached channel/thread
+  deletion by ID, structured log tags and `,` admin prefix commands.
 
 | File | Tests | What is covered |
 |---|---|---|
@@ -22,6 +24,7 @@ Commands: `python -m pytest ticket_sync/tests -q`, `python -m pytest -q`,
 | `ticket_sync/tests/test_dashboard.py` | 17 | Login redirect, API 401, wrong password, correct login, locked panel without password, logout, all 10 pages render, responsive CSS markers, CSRF on writes, overview data, no token/password in any API response, image route and traversal block, auth status, permission reporting, missing guild, ticket pause/resume/detail/reply/retry/remove, trigger CRUD and validation, template CRUD and reorder, settings and server config API validation, logs and errors API, live messages API, SSE stream, dashboard-only mode reply block |
 | `ticket_sync/tests/test_lifecycle.py` | 8 | Bot start session, catch-up, graceful shutdown, crashed session recovery, disconnect/resume logs, guild check errors, full restart without duplicate channels or messages, intents, Pillow image generation and caching, embed identity and length limits |
 | `ticket_sync/tests/test_audit_fixes.py` | 21 | Migration idempotency and retention cleanup; env values for retention/cookie; spoofed `X-Forwarded-For` lockout; global lockout across addresses; Secure cookie on HTTPS/config; every page/API route requires login; CSRF token from another session rejected; logout revokes server-side session and expiry enforced; unknown fields and snowflake bounds; ReDoS and total-delay rejection on create and partial update; engine skips unsafe regex/excess delay from database; non-owner owner-name spoofing; embed key allow-list; attachment URL allow-list; closed-mapping retry marked done; orphan channel deleted after mapping failure; repeated `on_ready` keeps one session and one catch-up; server API shows `.env` values and mismatches; image name pattern and cache cap; log redaction with a fake token; settings ID ranges and reset to `.env`; changing category keeps existing mappings and ignores the old category |
+| `ticket_sync/tests/test_debug_fixes.py` | 8 | Concurrent messages keep source order; an edit waits for its message mapping; failed mirror deletion is queued and retried; uncached channel and thread deletion work by ID and are idempotent; the raw delete hook captures uncached payloads; structured tags `[SOURCE_CONNECTED]`, `[TICKET_DETECTED]`, `[DESTINATION_CREATED]`, `[MESSAGE_REPUBLISHED]`, `[SOURCE_TICKET_DELETED]`, `[DESTINATION_DELETED]` are emitted; `,status`, `,check` and `,errors` are registered, report real data and reject non-admins |
 | `ticket_sync/tests/test_realtime_events.py` | 13 | Required bot handlers and intents; first message arriving before mapping is replicated then synced; source message and destination owner reply through the event layer; edit and delete with raw + non-raw dedupe (one sync); duplicate event prevented; real `/api/monitor` data (heartbeat, latency, intents, category access, last event/message/ticket/error, real console tags, no secrets); monitor login protection and page render; catch-up repairs deleted destination channel in place; startup discovers existing source tickets; missing category and create permission errors; mirror webhook reuse after restart (no duplicate webhook) and heartbeat status; `service.call` runs on the configured bot loop |
 
 ## Checks outside the unit tests

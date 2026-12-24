@@ -56,6 +56,7 @@ class FakeGateway(Gateway):
         self.fail_send_channels: set[int] = set()
         self.fail_edit_channels: set[int] = set()
         self.fail_delete_channels: set[int] = set()
+        self.fail_channel_deletes: set[int] = set()
         self.fail_create_channels: bool = False
         self.fail_source_create: bool = False
         self.fail_permissions: bool = False
@@ -145,6 +146,8 @@ class FakeGateway(Gateway):
         return self.add_channel(guild_id, name, category_id, "text")
 
     async def delete_channel(self, guild_id: int, channel_id: int) -> bool:
+        if channel_id in self.fail_channel_deletes:
+            raise GatewayError("Simulated: Missing permission: Manage Channels to delete the channel.")
         channel = self.channels.get(channel_id)
         if channel is not None and channel.guild_id == guild_id:
             del self.channels[channel_id]
