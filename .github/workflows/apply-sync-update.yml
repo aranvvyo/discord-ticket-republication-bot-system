@@ -26,6 +26,5 @@ jobs:
           rm -rf .github/update-patch
           git rm -q .github/workflows/apply-sync-update.yml
           git add -A
-          git -c user.name='Freebuff' -c user.email='noreply@freebuff.com' commit -m "Fix ticket sync races, deletion retries, structured logs and admin commands" -m "Serialize per-channel ticket events, recover uncached channel and thread deletes, retry failed destination deletion, add structured log tags and comma prefix admin commands. Add tests and docs." -m "🤖 Generated with Freebuff
-Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git -c user.name='Freebuff' -c user.email='noreply@freebuff.com' commit -m "Fix ticket sync races, deletion retries, structured logs and admin commands" -m "Serialize per-channel ticket events, recover uncached channel and thread deletes, retry failed destination deletion, add structured log tags and comma prefix admin commands. Add tests and docs." -m "Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
           git push origin HEAD:main
